@@ -1,0 +1,29 @@
+[
+  {
+    "username": "devops_notes",
+    "title": "DevOps Notes",
+    "description": "Docker, Kubernetes и Linux для инженеров",
+    "type": "channel",
+    "participants": 1200
+  },
+  {
+    "username": "bad name",
+    "title": "Invalid username",
+    "description": "Должен быть отброшен",
+    "type": "channel",
+    "participants": 100
+  },
+  {
+    "title": "No username",
+    "description": "Нет username",
+    "type": "group",
+    "participants": 50
+  },
+  {
+    "username": "chat",
+    "title": "Generic name",
+    "description": "Слишком общее имя",
+    "type": "group",
+    "participants": 10
+  }
+]

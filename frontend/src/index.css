@@ -1,0 +1,107 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --canvas: 245 244 239;
+  --surface: 255 254 250;
+  --elevated: 237 240 239;
+  --line: 218 224 222;
+  --ink: 23 41 52;
+  --muted: 73 91 102;
+  --faint: 94 108 116;
+  --accent: 5 96 139;
+  --accent-ink: 250 253 255;
+  --ok: 18 107 74;
+  --warn: 145 83 10;
+  --danger: 172 49 42;
+  --shadow: 22 22 24;
+  color-scheme: light;
+}
+.dark {
+  --canvas: 18 18 20;
+  --surface: 26 26 29;
+  --elevated: 38 38 42;
+  --line: 56 56 62;
+  --ink: 244 244 246;
+  --muted: 186 186 194;
+  --faint: 142 142 152;
+  --accent: 114 203 240;
+  --accent-ink: 9 34 49;
+  --ok: 116 217 177;
+  --warn: 246 190 108;
+  --danger: 255 151 144;
+  --shadow: 0 0 0;
+  color-scheme: dark;
+}
+
+html, body, #root { height: 100%; }
+
+body {
+  margin: 0;
+  background: rgb(var(--canvas));
+  color: rgb(var(--ink));
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+*:focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 2px; }
+.tnum { font-variant-numeric: tabular-nums; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: rgb(var(--line)); border-radius: 999px; border: 2px solid rgb(var(--canvas)); }
+::-webkit-scrollbar-track { background: transparent; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+@keyframes fade-up {from {opacity:0;transform:translateY(7px)}}
+@keyframes fade {from {opacity:0}}
+@keyframes pop {from {opacity:0;transform:scale(.97)}}
+@keyframes shimmer {from {transform:translateX(-100%)} to {transform:translateX(100%)}}
+.enter, main > div, [role=status] {animation:fade-up 180ms backwards}
+.enter:nth-child(2){animation-delay:30ms}
+.enter:nth-child(3){animation-delay:60ms}
+.enter:nth-child(4){animation-delay:90ms}
+.overlay {animation:fade 160ms backwards;background:rgb(0 0 0 / .6)}
+.overlay [role=dialog]{animation:pop 160ms backwards}
+.overlay.closing, .overlay.closing [role=dialog]{animation-direction:reverse;animation-fill-mode:forwards;opacity:0;transition:opacity 140ms}
+body:has(.overlay){overflow:hidden}
+.skeleton{position:relative;overflow:hidden}
+.skeleton::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgb(var(--surface)/.6),transparent);animation:shimmer 1.4s infinite}
+.lucide{width:18px;height:18px;stroke-width:1.8;flex:none}
+button,.lift{transition:transform 160ms,opacity 160ms}
+button:enabled:active{transform:scale(.98)}
+@media(hover:hover){
+  .control:enabled:hover{transform:translateY(-1px)}
+  .lift:hover{transform:translateY(-2px);border-color:rgb(var(--accent)/.42);box-shadow:0 6px 16px rgb(14 37 49/.055)}
+  .dark .lift:hover{box-shadow:0 10px 26px rgb(0 0 0/.34)}
+}
+main, [role=dialog]{overflow-wrap:anywhere}
+input,select,textarea{min-width:0;accent-color:rgb(var(--accent))}
+:is(input,select,textarea):focus-visible{outline:2px solid rgb(var(--accent)/.45);outline-offset:1px}
+.panel>.overflow-x-auto{border-radius:inherit}
+.panel :is(th,td){padding-block:14px}
+.panel th{font-weight:600}
+.panel tbody tr:hover{background:rgb(var(--accent)/.045)}
+[role=status]{border-left:3px solid rgb(var(--accent))}
+@media(max-width:640px){
+  main :is(input,select,textarea){font-size:16px}
+  .panel{min-width:0}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important;transform:none!important}
+}
+@media(max-width:1100px){
+  :is([data-testid="sources-table"],[data-testid="discovery-table"]){display:block;min-width:0}
+  :is([data-testid="sources-table"],[data-testid="discovery-table"]) thead{display:none}
+  :is([data-testid="sources-table"],[data-testid="discovery-table"]) tbody{display:block}
+  :is([data-testid="sources-table"],[data-testid="discovery-table"]) tr{display:flex;flex-wrap:wrap;gap:8px 16px;padding:16px;align-items:center}
+  :is([data-testid="sources-table"],[data-testid="discovery-table"]) td{padding:0;min-width:0;white-space:normal}
+  :is([data-testid="sources-table"],[data-testid="discovery-table"]) td:is(:first-child,:last-child){width:100%}
+  :is([data-testid="sources-table"],[data-testid="discovery-table"]) td:last-child>div{justify-content:start}
+  [data-testid="source-row"] td:nth-child(4)::before{content:"Сообщения: "}
+  [data-testid="source-row"] td:nth-child(5)::before{content:"Вакансии: "}
+  [data-testid="discovery-table"] td:nth-child(4)::before{content:"Участники: "}
+}
+

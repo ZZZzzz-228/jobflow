@@ -1,0 +1,145 @@
+# Production-like stack: PostgreSQL, Redis, FastAPI backend, ARQ worker, nginx frontend.
+# Secrets come from .env (copied from .env.production.example by scripts/bootstrap.ps1).
+name: jobagg
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jobagg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-jobagg}
+      TZ: UTC
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - backend_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-jobagg} -d ${POSTGRES_DB:-jobagg}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-jobagg}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-jobagg}
+      REDIS_URL: redis://redis:6379/0
+      DATA_DIR: /app/data
+      TELEGRAM_SESSION_DIR: /app/data/telegram
+      TELEGRAM_CREDENTIALS_FILE: /app/data/secrets/telegram.json
+      FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:-http://127.0.0.1:8080,http://localhost:8080}
+    volumes:
+      - application_data:/app/data
+      - telegram_sessions:/app/data/telegram
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend_net
+      - egress_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+    restart: unless-stopped
+    entrypoint: ["python", "-m", "arq", "app.worker.worker.WorkerSettings"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-jobagg}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-jobagg}
+      REDIS_URL: redis://redis:6379/0
+      DATA_DIR: /app/data
+      TELEGRAM_SESSION_DIR: /app/data/telegram
+      TELEGRAM_CREDENTIALS_FILE: /app/data/secrets/telegram.json
+    volumes:
+      - application_data:/app/data
+      - telegram_sessions:/app/data/telegram
+    depends_on:
+      backend:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend_net
+      - egress_net
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import socket; s = socket.create_connection(('redis', 6379), 3); s.close()\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - backend_net
+      - frontend_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  postgres_data:
+  redis_data:
+  telegram_sessions:
+  application_data:
+
+networks:
+  # Internal network for database, cache and service-to-service traffic.
+  backend_net:
+    driver: bridge
+    internal: true
+  # Outbound-only network so backend/worker can reach Telegram and discovery sources.
+  egress_net:
+    driver: bridge
+  # Non-internal network for the published frontend port (Docker Desktop cannot publish ports
+  # of containers attached only to internal networks); nginx still proxies API via backend_net.
+  frontend_net:
+    driver: bridge
+

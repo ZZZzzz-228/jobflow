@@ -1,0 +1,39 @@
+{
+  "items": [
+    {
+      "username": "@Python_Experts",
+      "title": "Python Experts",
+      "description": "Эксперты Python и backend-разработки",
+      "type": "supergroup",
+      "participants": "3,2 тыс."
+    },
+    {
+      "username": "design_freelance",
+      "title": "Design Freelance",
+      "description": "Фриланс для дизайнеров: UI/UX, Figma",
+      "type": "group",
+      "participants": 5600
+    },
+    {
+      "username": "share",
+      "title": "Junk",
+      "description": "service",
+      "type": "channel",
+      "participants": 100
+    },
+    {
+      "username": "https://t.me/from_link_feed",
+      "title": "From Link Feed",
+      "description": "Канал с ссылкой в поле username",
+      "type": "канал",
+      "participants": "12.5K"
+    },
+    {
+      "username": "python_experts",
+      "title": "Python Experts Duplicate",
+      "description": null,
+      "type": "channel",
+      "participants": 9999
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Node / frontend
+node_modules/
+frontend/dist/
+frontend/coverage/
+*.tsbuildinfo
+frontend/playwright-report/
+frontend/test-results/
+
+# Rust / Tauri
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# Env and secrets
+.env
+.env.*
+!.env.example
+!.env.development.example
+!.env.production.example
+secrets/
+
+# Telegram sessions and runtime data
+data/
+*.session
+*.session-journal
+backend/data/
+backups/
+
+# Local databases
+*.db
+*.db-shm
+*.db-wal
+
+# Local AI/editor tooling
+.agents/
+.codex/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+

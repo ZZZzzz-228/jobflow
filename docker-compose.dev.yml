@@ -1,0 +1,40 @@
+# Local development dependencies: PostgreSQL and Redis only (API/worker/frontend run on the host).
+# Ports avoid common local conflicts (5432/6379 may already be used by other projects).
+name: jobagg-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jobagg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jobagg_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-jobagg}
+    ports:
+      - "127.0.0.1:${DEV_POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - jobagg_dev_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-jobagg} -d ${POSTGRES_DB:-jobagg}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${DEV_REDIS_PORT:-56379}:6379"
+    volumes:
+      - jobagg_dev_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  jobagg_dev_postgres:
+  jobagg_dev_redis:
+
