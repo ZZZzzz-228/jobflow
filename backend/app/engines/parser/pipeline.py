@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -15,6 +16,7 @@ from app.engines.dedup.deduplicator import Deduplicator
 from app.engines.keywords.matcher import default_rules, load_rules_for_user, match_keywords
 from app.engines.parser.ad_filter import detect_advertisement
 from app.engines.parser.extractor import extract_job
+from app.engines.parser.queue import MAX_ATTEMPTS
 from app.services.ws_manager import publish_event
 
 
@@ -36,7 +38,12 @@ class MessageProcessor:
         """Run the full pipeline. Never raises for malformed message data."""
         started = time.perf_counter()
         message_id = message.id
+        if not message.is_processed and message.attempts >= MAX_ATTEMPTS:
+            return ProcessOutcome(message_id=message_id, reason="attempts_exhausted")
+        if not message.is_processed and message.retry_at and message.retry_at > utcnow():
+            return ProcessOutcome(message_id=message_id, reason="retry_pending")
         try:
+            message.retry_at = None
             return await self._process(session, message, started)
         except Exception as exc:  # defensive: API and worker must keep running
             try:
@@ -47,10 +54,14 @@ class MessageProcessor:
                 reloaded = (
                     await session.execute(select(TelegramMessage).where(TelegramMessage.id == message_id))
                 ).scalar_one_or_none()
-                if reloaded is not None:
-                    reloaded.is_processed = True
-                    reloaded.is_matched = False
-                    reloaded.processed_at = utcnow()
+                if reloaded is not None and not reloaded.is_processed:
+                    reloaded.attempts += 1
+                    reloaded.retry_at = (
+                        utcnow() + timedelta(seconds=5 * 2 ** (reloaded.attempts - 1))
+                        if reloaded.attempts < MAX_ATTEMPTS else None
+                    )
+                    reloaded.is_matched = None
+                    reloaded.processed_at = None
                     reloaded.error = f"{type(exc).__name__}: {str(exc)[:300]}"
                     session.add(
                         ParserLog(
@@ -59,14 +70,15 @@ class MessageProcessor:
                             event="message_error",
                             message_id=reloaded.id,
                             source_id=reloaded.source_id,
-                            message=f"Ошибка обработки сообщения: {type(exc).__name__}",
-                            details={"error_type": type(exc).__name__},
+                            message=f"Ошибка обработки сообщения ({reloaded.attempts}/{MAX_ATTEMPTS}) — {type(exc).__name__}",
+                            details={"error_type": type(exc).__name__, "attempt": reloaded.attempts},
                             duration_ms=round((time.perf_counter() - started) * 1000, 2),
                         )
                     )
                     await session.commit()
             except Exception:
                 await session.rollback()
+                raise
             return ProcessOutcome(
                 message_id=message_id,
                 matched=False,

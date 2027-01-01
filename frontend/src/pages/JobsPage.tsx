@@ -1,26 +1,27 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Search, SlidersHorizontal, ArrowDown, ArrowUp, Download, ExternalLink, Eye, RefreshCw, Heart, Trash2, Pencil, MapPin, BriefcaseBusiness, Clock3, MessageCircle, Send } from 'lucide-react';
+import { Search, SlidersHorizontal, ArrowDown, ArrowUp, X, RefreshCw, Heart, Pencil, MapPin, BriefcaseBusiness, Clock3, MessageCircle, Send, EyeClosed } from 'lucide-react';
+import { JobCard, ReplyLink } from './JobCard';
+import { getJobReply } from '../lib/jobReply';
+import './JobsPage.css';
 import { descriptionBlocks, employmentLabels } from '../lib/jobDescription';
 import { api, type JobPublication, type Source } from '../lib/api';
 import {
   Badge,
   Button,
   Card,
-  Checkbox,
   ConfirmDialog,
   EmptyState,
   ErrorBanner,
   Field,
   Input,
   Modal,
-  PageHeader,
   Select,
   Skeleton,
   Textarea,
   toneForStatus,
 } from '../components/ui';
-import { previewTitle, PROFESSION_LABELS, csvFilename, formatDate, formatNumber, professionLabel, safeExternalUrl, salaryDisplay, statusLabel, stripMarkdown, workFormatLabel } from '../lib/format';
+import { previewTitle, PROFESSION_LABELS, formatDate, formatNumber, professionLabel, safeExternalUrl, salaryDisplay, statusLabel, stripMarkdown, workFormatLabel } from '../lib/format';
 import { useAuth } from '../hooks/useAuth';
 
 type Filters = {
@@ -38,14 +39,23 @@ type Filters = {
   status: string;
   only_new: boolean;
   only_favorites: boolean;
+  only_hidden: boolean;
+  responses: '' | 'all' | 'opened' | 'applied';
 };
 
 const EMPTY_FILTERS: Filters = {
   q: '', date_from: '', date_to: '', source_id: '', keyword: '', salary_min: '', salary_max: '',
-  currency: '', profession: '', work_format: '', location: '', status: '', only_new: false, only_favorites: false,
+  currency: '', profession: '', work_format: '', location: '', status: '', only_new: false, only_favorites: false, only_hidden: false, responses: '',
 };
 
 type SortField = 'published_at' | 'salary_axis_usd' | 'title' | 'relevance_score';
+
+const SORT_OPTIONS: Record<SortField, string> = {
+  published_at: 'По дате',
+  salary_axis_usd: 'По зарплате',
+  relevance_score: 'По релевантности',
+  title: 'По названию',
+};
 
 const JOB_STATUSES = ['new', 'viewed', 'relevant', 'archived', 'rejected'];
 const WORK_FORMATS = ['remote', 'office', 'hybrid', 'unknown'];
@@ -67,6 +77,8 @@ function apiFilters(filters: Filters): Record<string, unknown> {
     status: filters.status || undefined,
     only_new: filters.only_new || undefined,
     only_favorites: filters.only_favorites || undefined,
+    only_hidden: filters.only_hidden || undefined,
+    responses: filters.responses || undefined,
   };
 }
 
@@ -74,21 +86,31 @@ export function JobsPage() {
   const queryClient = useQueryClient();
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
-  const [expanded, setExpanded] = useState(false);
+  const filterToggle = React.useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(() => window.matchMedia?.('(min-width: 1024px)').matches ?? false);
+  const sortMenu = React.useRef<HTMLDetailsElement>(null);
+  React.useEffect(() => {
+    const desktop = window.matchMedia?.('(min-width: 1024px)');
+    const resize = () => setExpanded(desktop.matches);
+    desktop?.addEventListener?.('change', resize);
+    return () => desktop?.removeEventListener?.('change', resize);
+  }, []);
+  const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [sort, setSort] = useState<SortField>('published_at');
   const [order, setOrder] = useState<'asc' | 'desc'>('desc');
-  const [selected, setSelected] = useState<number[]>([]);
-  const [confirmOpen, setConfirmOpen] = useState(false);
   const [detailId, setDetailId] = useState<number | null>(() => Number(new URLSearchParams(location.search).get("job")) || null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-
+  const [lastHidden, setLastHidden] = useState<number | null>(null);
+  const undoButton = React.useRef<HTMLButtonElement>(null);
+  const hiddenFilter = React.useRef<HTMLButtonElement>(null);
   const params = useMemo(() => ({ ...apiFilters(filters), page, page_size: pageSize, sort, order }), [filters, page, pageSize, sort, order]);
   const jobsQuery = useQuery({
     queryKey: ['jobs', params],
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
+    refetchInterval: 30000,
     queryFn: () => api.jobs.list(params),
     retry: false,
   });
@@ -98,13 +120,28 @@ export function JobsPage() {
     retry: false,
   });
 
-  const updateFilters = (patch: Partial<Filters>) => {
+  const updateFilters = React.useCallback((patch: Partial<Filters>) => {
     setFilters((prev) => ({ ...prev, ...patch }));
+    setLastHidden(null);
     setPage(1);
-    setSelected([]);
+  }, []);
+
+  React.useEffect(() => {
+    if (search === filters.q) return;
+    const timer = window.setTimeout(() => updateFilters({ q: search }), 300);
+    return () => window.clearTimeout(timer);
+  }, [search, filters.q, updateFilters]);
+
+  const resetFilters = () => {
+    setSearch('');
+    updateFilters(EMPTY_FILTERS);
   };
 
   const toggleSort = (field: SortField) => {
+    if (sortMenu.current) {
+      sortMenu.current.open = false;
+      sortMenu.current.querySelector('summary')?.focus();
+    }
     if (sort === field) setOrder(order === 'desc' ? 'asc' : 'desc');
     else {
       setSort(field);
@@ -121,110 +158,74 @@ export function JobsPage() {
     },
   });
 
-  const bulkDelete = useMutation({
-    mutationFn: (ids: number[]) => api.jobs.bulkDelete(ids),
-    onSuccess: (data) => {
-      setConfirmOpen(false);
-      setSelected([]);
-      setNotice(`Удалено вакансий: ${data.deleted}`);
-      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
-      void queryClient.invalidateQueries({ queryKey: ['statistics'] });
+  const visibility = useMutation({
+    mutationFn: ({ id, hidden }: { id: number; hidden: boolean }) => api.jobs.setHidden(id, hidden),
+    onSuccess: async (_, { id, hidden }) => {
+      setLastHidden(hidden ? id : null);
+      queryClient.removeQueries({ queryKey: ['jobs'], type: 'inactive' });
+      await queryClient.invalidateQueries({ queryKey: ['jobs'] });
     },
   });
 
-  const runExport = async () => {
-    setExporting(true);
-    setNotice(null);
-    try {
-      const csv = await api.jobs.exportCsv(apiFilters({ ...filters, q: filters.q, status: filters.status }));
-      const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = csvFilename();
-      link.click();
-      URL.revokeObjectURL(url);
-    } catch (error) {
-      setNotice((error as Error).message);
-    } finally {
-      setExporting(false);
+  React.useEffect(() => {
+    if (visibility.isSuccess && document.activeElement === document.body) {
+      (undoButton.current ?? hiddenFilter.current)?.focus({ preventScroll: true });
     }
-  };
+  }, [visibility.isSuccess]);
+
+  const pages = jobsQuery.data?.pages;
+  React.useEffect(() => {
+    if (pages && page > pages) {
+      setPage(pages);
+    }
+  }, [page, pages]);
 
   const jobs = jobsQuery.data?.items ?? [];
-  const allSelected = jobs.length > 0 && jobs.every((job) => selected.includes(job.id));
-  const activeFilterCount = Object.entries(filters).filter(([, v]) => (typeof v === 'boolean' ? v : String(v).trim() !== '')).length;
+  const activeFilterCount = Object.entries(filters).filter(([key, value]) =>
+    !['q', 'only_new', 'only_favorites', 'only_hidden', 'responses'].includes(key) && String(value).trim()
+  ).length;
+  const hasFilters = Boolean(activeFilterCount || filters.responses || search || filters.q || filters.only_new || filters.only_favorites || filters.only_hidden);
 
   return (
-    <div>
-      <PageHeader
-        title="Вакансии"
-
-        actions={
-          <>
-            <Button variant="secondary" size="sm" onClick={() => void runExport()} disabled={exporting} data-testid="jobs-export">
-              <Download size={14} /> {exporting ? 'Экспорт…' : 'CSV'}
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => void jobsQuery.refetch()} data-testid="jobs-refresh">
-              <RefreshCw size={14} /> Обновить
-            </Button>
-          </>
-        }
-      />
-
-      <form className="mb-5 flex gap-2 rounded-xl border border-line bg-surface p-2" onSubmit={event => {
+    <div className="jobs-page">
+      <h2 className="sr-only">Вакансии</h2>
+      <form className="jobs-search" role="search" onSubmit={event => {
         event.preventDefault();
-        if(page === 1) void jobsQuery.refetch();
+        if (search !== filters.q) updateFilters({ q: search });
+        else if (page === 1) void jobsQuery.refetch();
         else setPage(1);
       }}>
-        <label className="flex min-w-0 flex-1 items-center gap-3 pl-3 text-muted">
-          <Search />
-          <input aria-label="Поиск" id="jobs-q" data-testid="jobs-search" className="h-12 w-full rounded-md bg-transparent px-1 text-lg text-ink placeholder:text-faint" placeholder="Должность, компания или навык" value={filters.q} onChange={e => updateFilters({ q: e.target.value })} />
-        </label>
-        <Button type="submit" className="!h-12 sm:!px-10">Найти</Button>
+        <div className="jobs-query">
+          <Search aria-hidden="true" />
+          <input aria-label="Поиск" id="jobs-q" data-testid="jobs-search" placeholder="Должность или навык"
+            value={search} onChange={e => setSearch(e.target.value)} />
+          {search && <button type="button" aria-label="Очистить поиск" onClick={() => { setSearch(''); updateFilters({ q: '' }); }}><X /></button>}
+        </div>
+        <button ref={filterToggle} type="button" className="job-action jobs-filter-toggle" aria-expanded={expanded}
+          aria-controls="jobs-filters" onClick={() => setExpanded(!expanded)}>
+          Фильтры {activeFilterCount || ''} <SlidersHorizontal aria-hidden="true" />
+        </button>
+        <button type="submit" className="job-action job-primary">Найти</button>
       </form>
-      <div className="grid items-start gap-5 lg:grid-cols-[340px_minmax(0,1fr)]">
-      <Card>
-        <button type="button" className="flex w-full items-center gap-2 p-4 font-semibold lg:hidden" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><SlidersHorizontal /> Все фильтры ({activeFilterCount})</button>
-        <h3 className="hidden items-center gap-2 px-4 pt-5 font-semibold lg:flex"><SlidersHorizontal /> Фильтры</h3>
-        <div className={`grid-cols-2 gap-3 p-4 lg:grid ${expanded ? 'grid' : 'hidden'} [&>div]:col-span-2 [&>div:nth-child(n+7):nth-child(-n+10)]:col-span-1`}>
-          <Field label="Источник" htmlFor="jobs-source">
-            <Select id="jobs-source" data-testid="jobs-filter-source" value={filters.source_id} onChange={(e) => updateFilters({ source_id: e.target.value })}>
-              <option value="">Все источники</option>
-              {sourcesQuery.data?.items.map((source) => (
-                <option key={source.id} value={source.id}>@{source.username}</option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Статус" htmlFor="jobs-status">
-            <Select id="jobs-status" data-testid="jobs-filter-status" value={filters.status} onChange={(e) => updateFilters({ status: e.target.value })}>
-              <option value="">Любой статус</option>
-              {JOB_STATUSES.map((value) => <option key={value} value={value}>{statusLabel(value)}</option>)}
-            </Select>
-          </Field>
-          <Field label="Ключевое слово" htmlFor="jobs-keyword">
-            <Input id="jobs-keyword" data-testid="jobs-filter-keyword" placeholder="python, django…" value={filters.keyword} onChange={(e) => updateFilters({ keyword: e.target.value })} />
-          </Field>
-          <Field label="Профессия" htmlFor="jobs-profession">
+
+      <div className={expanded ? 'jobs-layout expanded' : 'jobs-layout'}>
+      <Card id="jobs-filters" className="jobs-filters" hidden={!expanded}>
+        <h3 className="mb-4 flex items-center gap-2 text-lg font-semibold"><SlidersHorizontal /> Фильтры</h3>
+        <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+          <Field label="Профессия" className="col-span-2" htmlFor="jobs-profession">
             <Select id="jobs-profession" data-testid="jobs-filter-profession" value={filters.profession} onChange={(e) => updateFilters({ profession: e.target.value })}>
               <option value="">Любая</option>
               {Object.keys(PROFESSION_LABELS).map((value) => <option key={value} value={value}>{PROFESSION_LABELS[value]}</option>)}
             </Select>
           </Field>
-          <Field label="Формат работы" htmlFor="jobs-format">
+          <Field label="Формат работы" className="col-span-2" htmlFor="jobs-format">
             <Select id="jobs-format" data-testid="jobs-filter-format" value={filters.work_format} onChange={(e) => updateFilters({ work_format: e.target.value })}>
               <option value="">Любой</option>
               {WORK_FORMATS.map((value) => <option key={value} value={value}>{workFormatLabel(value)}</option>)}
             </Select>
           </Field>
-          <Field label="Локация" htmlFor="jobs-location">
-            <Input id="jobs-location" data-testid="jobs-filter-location" placeholder="Москва, remote…" value={filters.location} onChange={(e) => updateFilters({ location: e.target.value })} />
-          </Field>
-          <Field label="Дата с" htmlFor="jobs-from">
-            <Input id="jobs-from" data-testid="jobs-filter-date-from" type="date" value={filters.date_from} onChange={(e) => updateFilters({ date_from: e.target.value })} />
-          </Field>
-          <Field label="Дата по" htmlFor="jobs-to">
-            <Input id="jobs-to" data-testid="jobs-filter-date-to" type="date" value={filters.date_to} onChange={(e) => updateFilters({ date_to: e.target.value })} />
+          <Field label="Локация" className="col-span-2" htmlFor="jobs-location">
+            <Input id="jobs-location" data-testid="jobs-filter-location" placeholder="Например, Москва" value={filters.location} onChange={(e) => updateFilters({ location: e.target.value })} />
           </Field>
           <Field label="Зарплата от" htmlFor="jobs-salary-min">
             <Input id="jobs-salary-min" data-testid="jobs-filter-salary-min" type="number" min={0} value={filters.salary_min} onChange={(e) => updateFilters({ salary_min: e.target.value })} />
@@ -232,136 +233,131 @@ export function JobsPage() {
           <Field label="Зарплата до" htmlFor="jobs-salary-max">
             <Input id="jobs-salary-max" data-testid="jobs-filter-salary-max" type="number" min={0} value={filters.salary_max} onChange={(e) => updateFilters({ salary_max: e.target.value })} />
           </Field>
-          <Field label="Валюта" htmlFor="jobs-currency">
+          <Field label="Валюта" className="col-span-2" htmlFor="jobs-currency">
             <Select id="jobs-currency" data-testid="jobs-filter-currency" value={filters.currency} onChange={(e) => updateFilters({ currency: e.target.value })}>
               <option value="">Любая</option>
               {CURRENCIES.map((value) => <option key={value} value={value}>{value}</option>)}
             </Select>
           </Field>
-          <div className="flex flex-wrap items-end gap-4 ">
-            <Checkbox label="Только новые" data-testid="jobs-filter-only-new" checked={filters.only_new} onChange={(e) => updateFilters({ only_new: e.target.checked })} />
-            <Checkbox label="Только избранные" data-testid="jobs-filter-favorites" checked={filters.only_favorites} onChange={(e) => updateFilters({ only_favorites: e.target.checked })} />
-          </div>
-          <div className="flex items-end justify-end gap-2">
-            <Button variant="ghost" size="sm" data-testid="jobs-reset-filters" onClick={() => { setFilters(EMPTY_FILTERS); setPage(1); setSelected([]); }} disabled={activeFilterCount === 0}>
-              Сбросить фильтры{activeFilterCount ? ` (${activeFilterCount})` : ''}
-            </Button>
-          </div>
+          <Field label="Источник" className="col-span-2" htmlFor="jobs-source">
+            <Select id="jobs-source" data-testid="jobs-filter-source" value={filters.source_id} onChange={(e) => updateFilters({ source_id: e.target.value })}>
+              <option value="">Все источники</option>
+              {sourcesQuery.data?.items.map((source) => (
+                <option key={source.id} value={source.id}>@{source.username}</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Ключевое слово" className="col-span-2" htmlFor="jobs-keyword">
+            <Input id="jobs-keyword" data-testid="jobs-filter-keyword" placeholder="python, django…" value={filters.keyword} onChange={(e) => updateFilters({ keyword: e.target.value })} />
+          </Field>
+          <Field label="Статус" className="col-span-2" htmlFor="jobs-status">
+            <Select id="jobs-status" data-testid="jobs-filter-status" value={filters.status} onChange={(e) => updateFilters({ status: e.target.value, only_new: false })}>
+              <option value="">Любой статус</option>
+              {JOB_STATUSES.map((value) => <option key={value} value={value}>{statusLabel(value)}</option>)}
+            </Select>
+          </Field>
+          <Field label="Дата с" htmlFor="jobs-from">
+            <Input id="jobs-from" data-testid="jobs-filter-date-from" className="!px-1" type="date" value={filters.date_from} onChange={(e) => updateFilters({ date_from: e.target.value })} />
+          </Field>
+          <Field label="Дата по" htmlFor="jobs-to">
+            <Input className="!px-1" id="jobs-to" data-testid="jobs-filter-date-to" type="date" value={filters.date_to} onChange={(e) => updateFilters({ date_to: e.target.value })} />
+          </Field>
+          <button type="button" className="job-action job-primary col-span-2 lg:!hidden" onClick={() => {
+            setExpanded(false);
+            filterToggle.current?.focus({ preventScroll: true });
+            filterToggle.current?.scrollIntoView({ block: 'start' });
+          }}>Показать вакансии</button>
         </div>
       </Card>
 
-      <section className="min-w-0">
-      {notice && (
-        <div className="mb-3 rounded-md border border-line bg-elevated px-3 py-2 text-xs text-muted" role="status">
-          <span>{notice}</span>
+      <section className="min-w-0" aria-label="Результаты поиска">
+        <div className="jobs-chips" role="group" aria-label="Быстрые фильтры">
+          <button aria-pressed={!hasFilters} onClick={resetFilters}>Все вакансии</button>
+          <button role="checkbox" aria-checked={filters.only_new} data-testid="jobs-filter-only-new"
+            onClick={() => updateFilters({ only_new: !filters.only_new, status: '' })}>Новые</button>
+          <button role="checkbox" aria-checked={filters.only_favorites} data-testid="jobs-filter-favorites"
+            onClick={() => updateFilters({ only_favorites: !filters.only_favorites })}><Heart /> Избранное</button>
+          <button aria-pressed={!!filters.responses} onClick={() => updateFilters({responses: filters.responses ? '' : 'all'})}>Отклики</button>
+          <button ref={hiddenFilter} role="checkbox" aria-checked={filters.only_hidden} data-testid="jobs-filter-hidden"
+            onClick={() => updateFilters({ only_hidden: !filters.only_hidden })}><EyeClosed /> Скрытые</button>
         </div>
-      )}
-      {jobsQuery.error && <div className="mb-3"><ErrorBanner message={(jobsQuery.error as Error).message} onRetry={() => void jobsQuery.refetch()} /></div>}
-      {favorites.error && <div className="mb-3"><ErrorBanner message={(favorites.error as Error).message} /></div>}
 
-      <div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs text-muted">
-            Найдено: <span className="tnum font-medium text-ink">{formatNumber(jobsQuery.data?.total ?? 0)}</span>
-            {isAdmin && selected.length > 0 && <> · выбрано <span className="tnum font-medium text-ink">{selected.length}</span></>}
+        {!!filters.responses && <div className="response-tabs" role="group" aria-label="История откликов">
+          {([['all','Вся история'],['opened','Только переходы'],['applied','Подтверждённые']] as const).map(([key,label]) =>
+            <button key={key} aria-pressed={filters.responses === key} onClick={() => updateFilters({responses: key})}>{label}</button>)}
+          <p className="w-full text-xs text-muted">После перехода к работодателю отметьте отклик, если отправили его.</p>
+        </div>}
+        <div className="jobs-toolbar">
+          <div className="flex flex-wrap items-center gap-x-4">
+            <span aria-live="polite">Найдено <strong className="tnum font-semibold text-ink">{jobsQuery.data ? formatNumber(jobsQuery.data.total) : '…'}</strong></span>
+            {hasFilters && <button className="jobs-reset" data-testid="jobs-reset-filters" onClick={resetFilters}>Сбросить всё <X /></button>}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Select
-              aria-label="Размер страницы"
-              data-testid="jobs-page-size"
-              className="!h-9 !w-auto text-xs"
-              value={String(pageSize)}
-              onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); setSelected([]); }}
-            >
-              {[10, 20, 50, 100].map((size) => <option key={size} value={size}>{size} на странице</option>)}
+          <div className="jobs-options">
+            <details className="jobs-sort" ref={sortMenu}
+              onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+              onKeyDown={e => {
+                if (e.key === 'Escape') {
+                  e.currentTarget.open = false;
+                  e.currentTarget.querySelector('summary')?.focus();
+                }
+              }}>
+              <summary title="Сортировка вакансий">
+                {order === 'desc' ? <ArrowDown /> : <ArrowUp />} {SORT_OPTIONS[sort]}
+                <span className="sr-only">{order === 'desc' ? 'по убыванию' : 'по возрастанию'}</span>
+              </summary>
+              <div role="group" aria-label="Сортировка вакансий">
+                {(Object.keys(SORT_OPTIONS) as SortField[]).map(field =>
+                  <button key={field} aria-pressed={sort === field} data-testid={'sort-' + field} onClick={() => toggleSort(field)}>
+                    {SORT_OPTIONS[field]} {sort === field && (order === 'desc' ? <ArrowDown /> : <ArrowUp />)}
+                  </button>)}
+              </div>
+            </details>
+            <Select aria-label="Размер страницы" data-testid="jobs-page-size" value={String(pageSize)}
+              onChange={e => { setPageSize(Number(e.target.value)); setPage(1); }}>
+              {[10, 20, 50, 100].map(size => <option key={size} value={size}>По {size}</option>)}
             </Select>
-            {isAdmin && (
-              <Button variant="danger" size="sm" data-testid="jobs-bulk-delete" disabled={selected.length === 0} onClick={() => setConfirmOpen(true)}>
-                <Trash2 size={14} /> Удалить выбранные
-              </Button>
-            )}
+            <button type="button" title="Обновить" aria-label="Обновить" data-testid="jobs-refresh"
+              onClick={() => void jobsQuery.refetch()}><RefreshCw className={jobsQuery.isFetching ? 'animate-spin' : ''} /></button>
           </div>
         </div>
 
-        <div data-testid="jobs-table" className="space-y-3">
-          <div className="mt-3 flex flex-wrap items-center gap-1">
-            {isAdmin && (
-              <Checkbox aria-label="Выбрать все на странице" label="Все" className="mr-3" data-testid="jobs-select-all" checked={allSelected}
-                onChange={e => setSelected(e.target.checked ? jobs.map(job => job.id) : [])} />
-            )}
-            {([['published_at','Дата'],['title','Название'],['salary_axis_usd','Зарплата'],['relevance_score','Релевантность']] as const).map(([field,label]) =>
-              <Button key={field} variant={sort === field ? 'secondary' : 'ghost'} size="sm" data-testid={'sort-'+field} onClick={() => toggleSort(field)}>
-                {label} {sort === field && (order === 'desc' ? <ArrowDown /> : <ArrowUp />)}
-              </Button>)}
-          </div>
-          {jobsQuery.isLoading && [1,2,3].map(i => <Skeleton key={i} className="h-52" />)}
+        <div data-testid="jobs-table" className="space-y-4">
+          {lastHidden != null && !filters.only_hidden && (
+            <div role="status" className="sticky top-3 z-10 flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface px-4 py-2 text-sm shadow-sm">
+              Вакансия скрыта
+              <button ref={undoButton} className="ml-auto min-h-9 font-semibold text-accent hover:underline" disabled={visibility.isPending}
+                onClick={() => visibility.mutate({ id: lastHidden, hidden: false })}>Вернуть</button>
+              <button className="-mr-2 p-2 text-muted hover:text-ink" aria-label="Закрыть уведомление" onClick={() => setLastHidden(null)}><X /></button>
+            </div>
+          )}
+          {jobsQuery.error && <ErrorBanner message={jobsQuery.error.message} onRetry={() => void jobsQuery.refetch()} />}
+          {favorites.error && <ErrorBanner message={favorites.error.message} />}
+          {visibility.error && <ErrorBanner message={visibility.error.message} />}
+          {jobsQuery.isLoading && [1,2,3].map(i => <Skeleton key={i} className="h-56 !rounded-3xl" />)}
           {!jobsQuery.isLoading && !jobs.length && !jobsQuery.error && <EmptyState testId="jobs-empty"
-            title={activeFilterCount ? 'Ничего не найдено' : 'Вакансий пока нет'}
-            description={activeFilterCount ? 'Измените условия поиска.' : 'Добавьте источник и ключевые слова для сбора вакансий.'}
-            action={activeFilterCount ? <Button onClick={() => updateFilters(EMPTY_FILTERS)}>Сбросить фильтры</Button> : undefined} />}
-          {jobs.map((job, index) => {
-            const original = safeExternalUrl(job.original_url);
-            const checked = selected.includes(job.id);
-            const salary = salaryDisplay(job.salary_raw, job.salary_currency, job.salary_min, job.salary_max, job.salary_period);
-            return <article key={job.id} data-testid="job-row" data-job-id={job.id}
-              style={{animationDelay: Math.min(index,5)*24+'ms'}}
-              className={`enter lift rounded-xl border bg-surface p-4 sm:p-6 ${checked ? 'border-accent' : 'border-line'}`}>
-              <div className="flex items-center gap-3 text-xs text-muted">
-                {isAdmin && (
-                  <Checkbox aria-label={`Выбрать ${job.title || job.id}`} data-testid="job-select" checked={checked}
-                    onChange={e => setSelected(e.target.checked ? [...selected,job.id] : selected.filter(id => id !== job.id))} />
-                )}
-                <Badge tone={toneForStatus(job.status)}>{statusLabel(job.status)}</Badge>
-                <span>{formatDate(job.published_at)}</span>
-                <Button className="ml-auto" variant="ghost" aria-label={job.is_favorite ? 'Убрать из избранного' : 'В избранное'} aria-pressed={job.is_favorite} data-testid="job-favorite"
-                  onClick={() => favorites.mutate({id:job.id,on:!job.is_favorite})}>
-                  <Heart className={job.is_favorite ? 'fill-current text-danger' : ''} />
-                </Button>
-              </div>
-              <button className="mt-2 line-clamp-2 text-left text-2xl font-semibold text-accent hover:underline" onClick={() => setDetailId(job.id)} data-testid="job-title">
-                {previewTitle(job.title || job.profession)}
-              </button>
-              <div data-testid="job-salary" className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                {salary.amount ? (<>
-                  <span className="tnum text-xl font-bold text-ink">{salary.amount}</span>
-                  {salary.period && <span className="text-sm text-muted">{salary.period}</span>}
-                </>) : <span className="text-sm text-muted">Зарплата не указана</span>}
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {job.profession && job.profession !== 'other' && <Badge>{professionLabel(job.profession)}</Badge>}
-                {job.work_format && job.work_format !== 'unknown' && <Badge>{workFormatLabel(job.work_format)}</Badge>}
-                {job.location && <Badge>{job.location}</Badge>}
-                {job.matched_keywords?.slice(0,3).map(kw => <Badge tone="keyword" key={kw}>{kw}</Badge>)}
-              </div>
-              <footer className="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-4 text-sm">
-                <span className="mr-auto text-muted">{job.source_usernames.map(name => '@'+name).join(', ')}{job.duplicates_count > 0 && ' · +'+job.duplicates_count+' публ.'}</span>
-                {original && <a href={original} target="_blank" rel="noopener noreferrer" aria-label="Открыть оригинал в Telegram" data-testid="job-original-link" className="flex items-center gap-2 text-accent hover:underline">Telegram <ExternalLink /></a>}
-                <Button variant="secondary" aria-label="Детали" data-testid="job-open-details" onClick={() => setDetailId(job.id)}><Eye /> Подробнее</Button>
-              </footer>
-            </article>;
-          })}
+            title={filters.only_hidden ? 'Нет скрытых вакансий по этим условиям' : hasFilters ? 'Ничего не найдено' : 'Вакансий пока нет'}
+            description={hasFilters ? 'Измените условия поиска.' : !isAdmin ? 'Новые публикации появятся здесь.' : 'Добавьте источник и ключевые слова для сбора вакансий.'}
+            action={hasFilters ? <button className="job-action job-primary" onClick={resetFilters}>Сбросить фильтры</button> : undefined} />}
+          {jobs.map((job, index) => (
+            <JobCard key={job.id} job={job} index={index} hidden={filters.only_hidden}
+              saving={favorites.isPending && favorites.variables.id === job.id} updatingVisibility={visibility.isPending}
+              onDetails={() => setDetailId(job.id)}
+              onFavorite={() => favorites.mutate({ id: job.id, on: !job.is_favorite })}
+              onVisibility={() => visibility.mutate({ id: job.id, hidden: !filters.only_hidden })} />
+          ))}
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3 text-xs text-muted">
-          <span>Страница {jobsQuery.data?.page ?? page} из {jobsQuery.data?.pages ?? 1}</span>
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" size="sm" data-testid="jobs-prev-page" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>← Назад</Button>
-            <Button variant="secondary" size="sm" data-testid="jobs-next-page" disabled={!jobsQuery.data || page >= jobsQuery.data.pages} onClick={() => setPage((p) => p + 1)}>Вперёд →</Button>
+        {jobsQuery.data && jobsQuery.data.pages > 1 && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-muted">
+            <span>Страница {jobsQuery.data.page} из {jobsQuery.data.pages}</span>
+            <div className="flex items-center gap-2">
+              <Button variant="secondary" size="sm" data-testid="jobs-prev-page" disabled={page <= 1} onClick={() => setPage(page - 1)}>← Назад</Button>
+              <Button variant="secondary" size="sm" data-testid="jobs-next-page" disabled={page >= jobsQuery.data.pages} onClick={() => setPage(page + 1)}>Вперёд →</Button>
+            </div>
           </div>
-        </div>
-      </div>
+        )}
       </section>
       </div>
-
-      <ConfirmDialog
-        open={confirmOpen}
-        title="Удалить выбранные вакансии?"
-        message={`Количество вакансий для удаления — ${selected.length}. Связанные публикации сохранятся в архиве.`}
-        confirmLabel="Удалить"
-        loading={bulkDelete.isPending}
-        onCancel={() => setConfirmOpen(false)}
-        onConfirm={() => bulkDelete.mutate(selected)}
-      />
 
       {detailId != null && (
         <JobDetailModal
@@ -447,7 +443,15 @@ function JobDetailModal({ jobId, isAdmin, onClose, onChanged }: { jobId: number;
                 </>) : <span className="text-sm text-muted">Зарплата не указана</span>}
               </div>
               <div className="flex flex-wrap gap-2">{job.location && job.location.toLowerCase() !== job.work_format && <Badge><MapPin />{job.location}</Badge>}{job.work_format&&<Badge><BriefcaseBusiness />{workFormatLabel(job.work_format)}</Badge>}{job.experience&&<Badge><Clock3 />{job.experience}</Badge>}{job.employment_type&&<Badge><BriefcaseBusiness />{employmentLabels[job.employment_type] ?? job.employment_type}</Badge>}{job.profession&&<Badge><BriefcaseBusiness />{professionLabel(job.profession)}</Badge>}</div>
-              <div className="flex flex-wrap gap-2">{original&&<a href={original} rel="noopener noreferrer" target="_blank" className="inline-flex min-h-11 items-center gap-2 rounded-md bg-accent px-4 font-semibold text-accent-ink hover:opacity-90"><Send />Открыть в Telegram</a>}<Button variant="outline" disabled={favorite.isPending} onClick={() => favorite.mutate()}><Heart className={job.is_favorite ? 'fill-current text-danger' : ''} />{job.is_favorite?'В избранном':'В избранное'}</Button></div>
+              <div className="job-actions">
+                <ReplyLink job={job} detail />
+                {original && getJobReply(job)?.channel !== 'original' &&
+                  <a href={original} rel="noopener noreferrer" target="_blank" className="job-action job-secondary"><Send />Открыть в Telegram</a>}
+                <button type="button" className="job-action job-secondary" aria-pressed={job.is_favorite}
+                  disabled={favorite.isPending} onClick={() => favorite.mutate()}>
+                  <Heart className={job.is_favorite ? 'fill-current text-danger' : ''} />{job.is_favorite ? 'В избранном' : 'В избранное'}
+                </button>
+              </div>
             </div>
             <div className="grid gap-6 border-t border-line pt-5 md:grid-cols-[minmax(0,1fr)_260px]">
               <div className="min-w-0 space-y-3 text-base leading-7">
@@ -528,6 +532,7 @@ function PublicationRow({ publication, description }: { publication: JobPublicat
           {url && <a className="text-accent hover:underline" href={url} target="_blank" rel="noopener noreferrer">Открыть в Telegram</a>}
         </div>
       </div>
+      {publication.contact && <div className="mt-2 text-sm text-ink">{publication.contact}</div>}
       {preview && preview !== description && <div className="mt-3 text-sm text-muted">
         <p>{expanded || preview.length <= 110 ? preview : preview.slice(0,110)+'…'}</p>
         {preview.length > 110 && <button className="mt-1 text-accent hover:underline" aria-expanded={expanded}

@@ -2,7 +2,7 @@
 
 from app.db.base import Base
 from app.db.models.account import TelegramAuthFlow, TelegramCredential
-from app.db.models.job import Favorite, Job, JobSource
+from app.db.models.job import Favorite, HiddenJob, Job, JobActivity, JobSource
 from app.db.models.keyword import Keyword, KeywordGroup
 from app.db.models.message import CollectorState, ParserLog, TelegramMessage
 from app.db.models.source import SearchQuery, Source, SourceCandidate
@@ -12,7 +12,9 @@ __all__ = [
     "Base",
     "CollectorState",
     "Favorite",
+    "HiddenJob",
     "Job",
+    "JobActivity",
     "JobSource",
     "Keyword",
     "KeywordGroup",

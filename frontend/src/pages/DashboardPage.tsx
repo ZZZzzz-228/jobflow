@@ -1,22 +1,19 @@
-import { useAuth } from '../hooks/useAuth';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, Briefcase, Plus, Radio, Sparkles } from 'lucide-react';
+import { Activity, Briefcase, Plus, Radio, Inbox } from 'lucide-react';
 import { api } from '../lib/api';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorBanner, PageHeader, Skeleton, Sparkline, StatCard, toneForStatus } from '../components/ui';
 import { formatDate, formatDateOnly, formatNumber, professionLabel, salaryDisplay, statusLabel, previewTitle } from '../lib/format';
 
 export function DashboardPage() {
-  const { user } = useAuth();
   const days = 14;
-  const stats = useQuery({ queryKey: ['statistics', 'dashboard', days], queryFn: () => api.dashboard(days) });
-  const recent = useQuery({ queryKey: ['jobs', 'recent'], queryFn: () => api.jobs.list({ page: 1, page_size: 6, sort: 'published_at', order: 'desc' }) });
+  const stats = useQuery({ refetchOnMount: 'always', refetchOnWindowFocus: 'always', refetchInterval: 30000, queryKey: ['statistics', 'dashboard', days], queryFn: () => api.dashboard(days) });
+  const recent = useQuery({ refetchOnMount: 'always', refetchOnWindowFocus: 'always', refetchInterval: 30000, queryKey: ['jobs', 'recent'], queryFn: () => api.jobs.list({ page: 1, page_size: 6, sort: 'published_at', order: 'desc' }) });
 
   return (
     <div>
       <PageHeader
-        title={user?.username ? `Здравствуйте, ${user.username}!` : "Обзор"}
-        description={stats.data ? `За сегодня найдено вакансий: ${formatNumber(stats.data.jobs_today)} · Активных источников: ${stats.data.sources_active}` : undefined}
+        title="Обзор вакансий"
         actions={
           <>
             <Link to="/sources"><Button variant="secondary" size="sm" data-testid="dashboard-add-source"><Plus size={14} /> Добавить источник</Button></Link>
@@ -26,23 +23,23 @@ export function DashboardPage() {
       />
 
       {stats.isLoading && (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
           {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-24" />)}
         </div>
       )}
       {stats.error && <ErrorBanner message={(stats.error as Error).message} onRetry={() => void stats.refetch()} />}
       {stats.data && (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
             <StatCard testId="stat-total-jobs" label="Всего вакансий" value={formatNumber(stats.data.total_jobs)} hint={`Уникальных: ${formatNumber(stats.data.unique_jobs_count)}`} icon={<Briefcase size={16} />} />
-            <StatCard testId="stat-new-jobs" label="Новые вакансии" value={formatNumber(stats.data.new_jobs)} hint={`Сегодня: ${formatNumber(stats.data.jobs_today)}`} icon={<Sparkles size={16} />} />
+            <StatCard testId="stat-new-jobs" label="Новые вакансии" value={formatNumber(stats.data.new_jobs)} hint={`Сегодня: ${formatNumber(stats.data.jobs_today)}`} icon={<Inbox size={16} />} />
             <StatCard testId="stat-sources" label="Источники" value={formatNumber(stats.data.sources_total)} hint={`Активных: ${formatNumber(stats.data.sources_active)}`} icon={<Radio size={16} />} />
-            <StatCard testId="stat-active-parsers" label="Активные парсеры" value={formatNumber(stats.data.active_parsers)} hint={`Новых публикаций сегодня: ${formatNumber(stats.data.new_publications)}`} icon={<Activity size={16} />} />
+            <StatCard testId="stat-active-parsers" label="Активные парсеры" value={formatNumber(stats.data.active_parsers)} hint={`Публикаций сегодня: ${formatNumber(stats.data.new_publications)}`} icon={<Activity size={16} />} />
           </div>
 
           <div className="mt-4 grid gap-4 lg:grid-cols-3">
             <Card className="lg:col-span-2">
-              <CardHeader title="Поступление вакансий" description={`За последние ${stats.data.days} дн.`} actions={<Badge tone="accent">Всего {formatNumber(stats.data.total_jobs)}</Badge>} />
+              <CardHeader title="Поступление вакансий" description={`За последние ${stats.data.days} дн.`} />
               <div className="px-4 py-4">
                 {stats.data.jobs_by_day.length === 0 ? (
                   <EmptyState title="Нет данных для графика" />
@@ -74,7 +71,7 @@ export function DashboardPage() {
       )}
 
       <Card className="mt-4">
-        <CardHeader title="Последние вакансии" description="Свежие публикации из Telegram-источников" actions={<Link to="/jobs" className="text-xs text-accent hover:underline">Все вакансии →</Link>} />
+        <CardHeader title="Последние вакансии" actions={<Link to="/jobs" className="text-xs text-accent hover:underline">Все вакансии →</Link>} />
         {recent.isLoading && <div className="p-4"><Skeleton className="h-16" /></div>}
         {recent.error && <div className="p-4"><ErrorBanner message={(recent.error as Error).message} onRetry={() => void recent.refetch()} /></div>}
         {recent.data && recent.data.items.length === 0 && (
@@ -85,18 +82,18 @@ export function DashboardPage() {
           />
         )}
         {recent.data && recent.data.items.length > 0 && (
-          <div className="grid gap-3 p-4 md:grid-cols-2">
+          <div className="divide-y divide-line">
             {recent.data.items.map((job) => {
               const salary = salaryDisplay(job.salary_raw, job.salary_currency, job.salary_min, job.salary_max, job.salary_period);
               return (
-              <Link key={job.id} to={`/jobs?job=${job.id}`} className="lift flex flex-col justify-between gap-3 rounded-lg bg-elevated/60 p-4 text-sm hover:bg-accent/10">
+              <Link key={job.id} to={`/jobs?job=${job.id}`} className="group flex flex-col justify-between gap-2 px-5 py-4 text-sm hover:bg-elevated/60 sm:flex-row sm:items-center">
                 <div className="min-w-0 flex-1">
-                  <div className="mb-1 line-clamp-2 text-lg font-semibold text-accent">{previewTitle(job.title || job.profession)}</div>
+                  <div className="mb-1 line-clamp-2 text-lg font-semibold group-hover:text-accent">{previewTitle(job.title || job.profession)}</div>
                   <div className="text-xs text-muted">
                     {formatDate(job.published_at)} · {job.source_usernames.join(', ') || 'Источник не указан'}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-4">
                   <span className="mr-auto flex flex-wrap items-baseline gap-x-1.5">
                     <span className="tnum font-semibold">{salary.amount ?? 'Зарплата не указана'}</span>
                     {salary.period && <span className="text-xs text-muted">{salary.period}</span>}

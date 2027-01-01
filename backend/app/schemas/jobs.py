@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.db.models import JobActivity
 from app.schemas.common import ORMModel
 
 
@@ -26,6 +27,8 @@ class JobSourceOut(ORMModel):
 
 class JobOut(ORMModel):
     id: int
+    opened_at: datetime | None = None
+    applied_at: datetime | None = None
     title: str | None = None
     profession: str | None = None
     description: str | None = None
@@ -100,7 +103,10 @@ class JobListOut(BaseModel):
     pages: int
 
 
-def job_to_out(job: Any, publications: list[Any] | None = None, *, is_favorite: bool | None = None) -> JobOut:
+def job_to_out(
+    job: Any, publications: list[Any] | None = None, *,
+    is_favorite: bool | None = None, activity: JobActivity | None = None,
+) -> JobOut:
     """Serialize a Job ORM instance with derived publication fields."""
     pubs = publications if publications is not None else getattr(job, "publications", None) or []
     usernames: list[str] = []
@@ -126,11 +132,15 @@ def job_to_out(job: Any, publications: list[Any] | None = None, *, is_favorite: 
     }
     if is_favorite is not None:
         updates["is_favorite"] = is_favorite
+    if activity is not None:
+        updates.update(opened_at=activity.opened_at, applied_at=activity.applied_at)
     return base.model_copy(update=updates)
 
 
-def job_to_detail(job: Any, publications: list[Any], *, is_favorite: bool | None = None) -> JobDetailOut:
-    base = job_to_out(job, publications, is_favorite=is_favorite)
+def job_to_detail(
+    job: Any, publications: list[Any], *, is_favorite: bool | None = None, activity: JobActivity | None = None,
+) -> JobDetailOut:
+    base = job_to_out(job, publications, is_favorite=is_favorite, activity=activity)
     ordered = sorted(
         publications,
         key=lambda item: (not getattr(item, "is_primary", False), getattr(item, "published_at", None) or job.published_at),

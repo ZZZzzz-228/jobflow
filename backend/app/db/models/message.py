@@ -18,6 +18,7 @@ class TelegramMessage(TimestampMixin, Base):
         UniqueConstraint("telegram_chat_id", "telegram_message_id", name="uq_messages_chat_message"),
         Index("ix_messages_source_id_published_at", "source_id", "published_at"),
         Index("ix_messages_processed", "is_processed", "published_at"),
+        Index("ix_messages_pending", "is_processed", "attempts", "retry_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -35,6 +36,8 @@ class TelegramMessage(TimestampMixin, Base):
     published_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, index=True)
     edited_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     is_processed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     is_matched: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     processed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)

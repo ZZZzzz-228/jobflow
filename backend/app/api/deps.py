@@ -52,7 +52,7 @@ async def get_current_user(
         raise HTTPException(status_code=401, detail="Пользователь не найден или отключён")
     if user.approval_status != "approved":
         detail = (
-            "Учётная запись ожидает одобрения администратора"
+            "Повторите регистрацию и подтвердите почту кодом."
             if user.approval_status == "pending"
             else "Доступ к сайту отклонён администратором"
         )

@@ -56,6 +56,9 @@ class StatisticsOut(BaseModel):
 class QueueStatusOut(BaseModel):
     enabled: bool
     size: int | None = None
+    pending: int = 0
+    failed: int = 0
+    lag_seconds: int = 0
 
 
 class BackendStatusOut(BaseModel):
@@ -122,13 +125,15 @@ class ParserActionOut(BaseModel):
 
 
 class TelegramCredentialsIn(BaseModel):
-    api_id: int = Field(gt=0, le=2_147_483_647)
-    api_hash: str = Field(min_length=8, max_length=256)
+    api_id: int | None = Field(default=None, gt=0, le=2_147_483_647)
+    api_hash: str | None = Field(default=None, min_length=8, max_length=256)
     phone: str = Field(min_length=5, max_length=32)
 
     @field_validator("api_hash", "phone")
     @classmethod
-    def _strip(cls, value: str) -> str:
+    def _strip(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("Поле не может быть пустым")
@@ -152,7 +157,19 @@ class TelegramAuthStepOut(BaseModel):
     message: str | None = None
 
 
+class TelegramQRStartOut(BaseModel):
+    flow_id: str
+    image: str
+
+
+class TelegramQRCheckIn(BaseModel):
+    flow_id: str = Field(min_length=1, max_length=64)
+
+
 class TelegramAuthStatusOut(BaseModel):
+    app_configured: bool = False
+    auto_collect: bool = False
+    paused: bool = False
     is_authorized: bool = False
     auth_state: str = "unauthorized"
     phone_masked: str | None = None

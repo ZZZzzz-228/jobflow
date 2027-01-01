@@ -46,6 +46,8 @@ class Source(TimestampMixin, SoftDeleteMixin, Base):
     # pending | active | paused | error | deleted (soft delete sets status=deleted + deleted_at)
     initial_import_days: Mapped[int] = mapped_column(Integer, nullable=False, default=7)
     last_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Only an ordered history scan can advance this cursor. Live events can arrive out of order.
+    last_scanned_id: Mapped[int | None] = mapped_column(BigInteger)
     last_message_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     last_import_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     last_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

@@ -42,9 +42,11 @@ backups/
 *.db-shm
 *.db-wal
 
-# Local AI/editor tooling
-.agents/
-.codex/
+# Local logs and performance reports
+*.log
+perf/results/
+perf/runs/
+perf/report_assets/
 
 # IDE / OS
 .idea/

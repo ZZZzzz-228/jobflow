@@ -38,6 +38,15 @@ def configure_test_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, datab
         "TELEGRAM_API_HASH": "",
         "DISCOVERY_CATALOG_URLS": "",
         "ADMIN_PASSWORD": "",
+        "SMTP_HOST": "",
+        "SMTP_USERNAME": "",
+        "SMTP_PASSWORD": "",
+        "SMTP_FROM": "",
+        "LOGIN_ORIGIN": "",
+        "GOOGLE_CLIENT_ID": "",
+        "GOOGLE_CLIENT_SECRET": "",
+        "TELEGRAM_LOGIN_CLIENT_ID": "",
+        "TELEGRAM_LOGIN_CLIENT_SECRET": "",
     }
     for key, value in values.items():
         monkeypatch.setenv(key, value)
@@ -197,3 +206,27 @@ def anyio_backend() -> str:
 def sample_settings() -> Settings:
     return reload_settings()
 
+
+async def register_verified(client, email: str, username: str) -> dict:
+    """Capture outgoing test mail at the SMTP boundary. No production shortcuts."""
+    from unittest.mock import patch
+
+    from app.core.config import get_settings
+
+    with patch.object(get_settings(), "smtp_host", "smtp.example.com"), \
+            patch.object(get_settings(), "smtp_from", "jobflow@example.com"), \
+            patch("app.services.registration.send_code") as mail:
+        response = await client.post("/api/auth/register", json={
+            "email": email, "password": TEST_PASSWORD, "username": username,
+        })
+        assert response.status_code == 202, response.text
+        challenge = response.json()
+        assert "access_token" not in challenge and "code" not in challenge
+        recipient, code = mail.call_args.args
+        assert recipient == email
+        result = await client.post("/api/auth/register/verify", json={
+            "challenge_id": challenge["challenge_id"], "code": code,
+        })
+        assert result.status_code == 200, result.text
+        assert result.json()["user"]["approval_status"] == "approved"
+        return result.json()

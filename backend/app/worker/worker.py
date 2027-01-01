@@ -11,6 +11,7 @@ from arq.connections import RedisSettings
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.core.time import utcnow
+from app.db.models import CollectorState
 from app.db.session import get_session_factory, reset_engine
 from app.engines.telegram import state as collector_state
 from app.engines.telegram.collector import Collector
@@ -57,6 +58,13 @@ async def run_collector(ctx: dict[str, Any]) -> dict[str, Any]:
     state = {"running": False}
     collector: Collector | None = None
     try:
+        async with session_factory() as session:
+            control = await session.get(CollectorState, 1)
+            if control and control.stop_requested_at:
+                if not control.instance_id and control.status == "stopping":
+                    await collector_state.mark_stopped(session)
+                    await session.commit()
+                return {"status": "stopped"}
         collector = await Collector.from_database(
             session_factory,
             settings=settings,
@@ -140,7 +148,7 @@ class WorkerSettings:
     redis_settings = _redis_settings()
     max_jobs = 5
     job_timeout = 3600
-    keep_result = 3600
+    keep_result = 0
     queue_name = get_settings().redis_queue_name or "jobagg:arq"
 
 

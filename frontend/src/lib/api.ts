@@ -1,4 +1,6 @@
 export type Job = {
+  opened_at?: string | null;
+  applied_at?: string | null;
   id: number;
   title: string | null;
   profession: string | null;
@@ -35,6 +37,8 @@ export type Job = {
 };
 
 export type JobPublication = {
+  contact?: string | null;
+  telegram_username?: string | null;
   id: number;
   source_id: number | null;
   source_username: string | null;
@@ -122,7 +126,7 @@ export type Statistics = {
   jobs_by_day: { date: string; count: number }[];
   top_professions: { profession: string; count: number }[];
   salary_distribution: { bucket: string; bucket_label: string; count: number }[];
-  source_activity: { source_id: number; username: string; title: string | null; status: string; messages_total: number; jobs_total: number; last_message_at: string | null }[];
+  source_activity: { quality?: number | null; ad_count?: number; repeat_count?: number; source_id: number; username: string; title: string | null; status: string; messages_total: number; jobs_total: number; last_message_at: string | null }[];
   new_publications: number; publications_total: number;
 };
 
@@ -140,12 +144,13 @@ export type ParserLog = {
 };
 
 export type ParserStatus = {
-  collector: CollectorStatus; queue: { enabled: boolean; size: number | null };
+  collector: CollectorStatus; queue: { pending?: number; failed?: number; lag_seconds?: number; enabled: boolean; size: number | null };
   backend: { status: string; version: string; database: string; redis: string };
   last_import_at: string | null; errors_recent: ParserLog[]; hints: string[];
 };
 
 export type TelegramAuthStatus = {
+  app_configured: boolean; auto_collect: boolean; paused: boolean;
   is_authorized: boolean; auth_state: string; phone_masked: string | null; telegram_username: string | null;
   telegram_user_id: number | null; authorized_at: string | null; collector_status: string; active_sources: number;
   pending_flow_id: string | null; pending_stage: string | null;
@@ -154,7 +159,7 @@ export type TelegramAuthStatus = {
 export type TelegramStep = { flow_id: string | null; stage: string; phone_masked: string | null; message: string | null };
 
 export type User = {
-  id: number; email: string; username: string; role: string;
+  id: number; email: string | null; username: string; role: string; provider?: string | null;
   approval_status?: 'pending' | 'approved' | 'rejected' | string;
   is_active: boolean; created_at: string;
 };
@@ -163,7 +168,8 @@ export type Settings = {
   notifications_enabled: boolean; min_relevance_score: number; jobs_page_size: number;
 };
 export type TokenResponse = { access_token: string; refresh_token: string; token_type: string; expires_in: number; user: User & { settings?: Settings | null } };
-export type RegisterResponse = { detail: string; approval_status: string; user: User & { settings?: Settings | null } };
+export type RegisterResponse = { challenge_id: string; expires_in: number; resend_after: number };
+export type LoginProvider = 'google' | 'telegram';
 export type AdminUserList = { items: User[]; total: number; pending: number };
 
 export const TOKEN_KEY = 'access_token';
@@ -276,6 +282,13 @@ function qs(params: Record<string, unknown>): string {
 
 export const api = {
   auth: {
+    providers: () => get<Record<LoginProvider | 'email', boolean>>('/auth/providers'),
+    start: (provider: LoginProvider) => send('POST')<{ url: string }>(`/auth/oidc/${provider}/start`),
+    finish: (provider: LoginProvider, code: string, state: string) =>
+      send('POST')<TokenResponse>(`/auth/oidc/${provider}/finish`, { code, state }),
+    verify: (challenge_id: string, code: string) =>
+      send('POST')<TokenResponse>('/auth/register/verify', { challenge_id, code }),
+    resend: (challenge_id: string) => send('POST')<RegisterResponse>('/auth/register/resend', { challenge_id }),
     register: (data: { email: string; password: string; username?: string }) => send('POST')<RegisterResponse>('/auth/register', data),
     login: (data: { email: string; password: string }) => send('POST')<TokenResponse>('/auth/login', data),
     me: () => get<User & { settings?: Settings | null }>('/auth/me'),
@@ -291,13 +304,13 @@ export const api = {
     update: (data: Partial<Settings>) => send('PATCH')<Settings>('/settings', data),
   },
   jobs: {
+    activity: (id: number, action: 'opened' | 'applied' | 'undo') => send('POST')<{action:string}>(`/jobs/${id}/activity/${action}`),
     list: (params: Record<string, unknown> = {}) => get<Page<Job>>(`/jobs${qs(params)}`),
     get: (id: number) => get<Job>(`/jobs/${id}`),
     update: (id: number, data: Record<string, unknown>) => send('PATCH')<Job>(`/jobs/${id}`, data),
     remove: (id: number) => send('DELETE')<{ detail: string }>(`/jobs/${id}`),
     favorite: (id: number, on: boolean) => send(on ? 'POST' : 'DELETE')<Job>(`/jobs/${id}/favorite`),
-    bulkDelete: (ids: number[]) => send('POST')<{ deleted: number; ids: number[] }>('/jobs/bulk-delete', { ids }),
-    exportCsv: (params: Record<string, unknown> = {}) => request<string>(`/jobs/export${qs(params)}`),
+    setHidden: (id: number, hidden: boolean) => send(hidden ? 'POST' : 'DELETE')<{ hidden: boolean }>(`/jobs/${id}/hidden`),
   },
   sources: {
     list: (params: Record<string, unknown> = {}) => get<{ items: Source[]; total: number }>(`/sources${qs(params)}`),
@@ -339,6 +352,7 @@ export const api = {
   statistics: (days = 14) => get<Statistics>(`/statistics?days=${days}`),
   dashboard: (days = 14) => get<Statistics>(`/statistics/dashboard?days=${days}`),
   parser: {
+    retry: () => send('POST')<{retried:number}>('/parser/retry'),
     status: () => get<ParserStatus>('/parser/status'),
     start: () => send('POST')<{ status: string; message: string; enqueued: boolean | null; command: string | null }>('/parser/start'),
     stop: () => send('POST')<{ status: string; message: string }>('/parser/stop'),
@@ -346,7 +360,9 @@ export const api = {
   },
   telegram: {
     status: () => get<TelegramAuthStatus>('/telegram/auth/status'),
-    sendCode: (data: { api_id: number; api_hash: string; phone: string }) => send('POST')<TelegramStep>('/telegram/credentials', data),
+    startQr: () => send('POST')<{ flow_id: string; image: string }>('/telegram/qr'),
+    checkQr: (flow_id: string) => send('POST')<TelegramStep>('/telegram/qr/status', { flow_id }),
+    sendCode: (data: { api_id?: number; api_hash?: string; phone: string }) => send('POST')<TelegramStep>('/telegram/credentials', data),
     verifyCode: (data: { flow_id: string; code: string }) => send('POST')<TelegramStep>('/telegram/credentials/verify-code', data),
     password: (data: { flow_id: string; password: string }) => send('POST')<TelegramStep>('/telegram/credentials/password', data),
     logout: () => send('POST')<{ detail: string }>('/telegram/logout'),

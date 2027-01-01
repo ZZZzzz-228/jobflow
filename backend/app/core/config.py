@@ -72,6 +72,19 @@ class Settings(BaseSettings):
     admin_password: str = ""
     admin_username: str = "admin"
 
+    # Public login is independent from the Telegram collector.
+    login_origin: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    telegram_login_client_id: str = ""
+    telegram_login_client_secret: str = ""
+    smtp_host: str = ""
+    smtp_port: int = Field(587, ge=1, le=65535)
+    smtp_security: Literal["starttls", "ssl"] = "starttls"
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+
     # Data locations
     data_dir: Path = Path("./data")
     telegram_session_dir: Path = Path("./data/telegram")

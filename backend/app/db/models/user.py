@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -14,13 +14,16 @@ from app.db.types import UTCDateTime
 
 class User(TimestampMixin, SoftDeleteMixin, Base):
     __tablename__ = "users"
+    __table_args__ = (Index("uq_users_provider_subject", "provider", "provider_subject", unique=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
+    email: Mapped[str | None] = mapped_column(String(320), unique=True, index=True)
+    provider: Mapped[str | None] = mapped_column(String(16))
+    provider_subject: Mapped[str | None] = mapped_column(String(255))
     username: Mapped[str] = mapped_column(String(80), nullable=False, default="")
-    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    password_hash: Mapped[str | None] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="user")  # admin | user
-    # pending | approved | rejected — self-registered users wait for an administrator.
+    # Only pre-migration accounts can be pending.
     approval_status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="approved", server_default="approved"
     )
@@ -30,6 +33,21 @@ class User(TimestampMixin, SoftDeleteMixin, Base):
     settings: Mapped[UserSettings] = relationship(
         "UserSettings", back_populates="user", uselist=False, cascade="all, delete-orphan"
     )
+
+
+class EmailRegistration(Base):
+    """Short-lived signup data. No User is created until the code is verified."""
+
+    __tablename__ = "email_registrations"
+
+    email: Mapped[str] = mapped_column(String(320), primary_key=True)
+    challenge_id: Mapped[str] = mapped_column(String(64), unique=True)
+    username: Mapped[str] = mapped_column(String(80))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    code_digest: Mapped[str] = mapped_column(String(64))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    sent_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
 
 
 class UserSettings(TimestampMixin, Base):

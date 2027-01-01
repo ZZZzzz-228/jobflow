@@ -81,7 +81,7 @@ function ProtectedApp() {
 export function App() {
   return (
     <Routes>
-      <Route path="/login" element={<LoginPage />} />
+      <Route path="/login/:provider?" element={<LoginPage />} />
       <Route
         path="/*"
         element={

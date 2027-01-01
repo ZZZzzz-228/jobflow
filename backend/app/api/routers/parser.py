@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,8 +13,9 @@ from app.api.deps import auth_rate_limit, require_admin
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.time import utcnow
-from app.db.models import CollectorState, ParserLog, Source, TelegramCredential
-from app.db.session import get_session
+from app.db.models import CollectorState, ParserLog, Source, TelegramAuthFlow, TelegramCredential
+from app.db.session import get_session, get_session_factory
+from app.engines.parser.queue import queue_stats, requeue_failed
 from app.schemas.common import MessageOut
 from app.schemas.system import (
     BackendStatusOut,
@@ -29,6 +30,8 @@ from app.schemas.system import (
     TelegramCodeIn,
     TelegramCredentialsIn,
     TelegramPasswordIn,
+    TelegramQRCheckIn,
+    TelegramQRStartOut,
 )
 from app.services import runtime
 from app.services.state import ensure_collector_state
@@ -70,7 +73,7 @@ def _collector_out(state: CollectorState | None) -> CollectorStatusOut:
         last_error=state.last_error,
         messages_processed=state.messages_processed,
         jobs_found=state.jobs_found,
-        messages_today=state.messages_today,
+        messages_today=state.messages_today if state.today_date == utcnow().date().isoformat() else 0,
         active_sources=state.active_sources,
         queue_size=state.queue_size,
         stop_requested_at=state.stop_requested_at,
@@ -107,7 +110,7 @@ async def _queue_status() -> QueueStatusOut:
 
         client = aioredis.from_url(settings.redis_url, socket_timeout=2, socket_connect_timeout=2)
         try:
-            size = await client.llen(settings.redis_queue_name)
+            size = await client.zcard(settings.redis_queue_name)
         finally:
             await client.aclose()
         return QueueStatusOut(enabled=True, size=int(size))
@@ -168,11 +171,13 @@ async def parser_status(
     ).scalars().all()
     redis_state = await _redis_ok()
     queue = await _queue_status()
+    queue.pending, queue.failed, queue.lag_seconds = await queue_stats(session, user.id)
+    state.queue_size = queue.pending
     settings = get_settings()
     hints: list[str] = []
     if state.auth_state != "authorized":
         hints.append("Подключите Telegram-аккаунт в разделе «Настройки», чтобы Collector начал собирать сообщения.")
-    elif state.status in ("stopped", "error") and not settings.redis_enabled:
+    elif state.status in ("stopped", "error") and not settings.redis_enabled and not settings.collector_enabled:
         hints.append(f"Запустите Collector локально: {LOCAL_COLLECTOR_COMMAND}")
     if state.status == "auth_required":
         hints.append("Требуется повторная авторизация Telegram.")
@@ -184,6 +189,14 @@ async def parser_status(
         errors_recent=[ParserLogOut.model_validate(row) for row in errors],
         hints=hints,
     )
+
+
+@router.post("/parser/retry", tags=["parser"])
+async def parser_retry(
+    user=Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, int]:
+    return {"retried": await requeue_failed(session, user.id)}
 
 
 @router.post("/parser/start", response_model=ParserActionOut, tags=["parser"])
@@ -211,6 +224,8 @@ async def parser_start(
     enqueued = await runtime.enqueue_job("run_collector")
     if enqueued:
         return ParserActionOut(status="starting", message="Задача запуска Collector поставлена в очередь", enqueued=True)
+    if get_settings().collector_enabled and not get_settings().redis_enabled:
+        return ParserActionOut(status="starting", message="Запускаем сбор вакансий", enqueued=False)
     await runtime.publish_event("collector.status", {"status": "starting"})
     return ParserActionOut(
         status="starting",
@@ -226,6 +241,9 @@ async def parser_stop(
     session: AsyncSession = Depends(get_session),
 ) -> ParserActionOut:
     state = await ensure_collector_state(session)
+    if state.status == "stopped":
+        state.stop_requested_at = utcnow()
+        await session.commit()
     if state.status in ("stopped", "stopping"):
         return ParserActionOut(status=state.status, message="Collector уже остановлен или останавливается")
     state.stop_requested_at = utcnow()
@@ -274,6 +292,34 @@ async def telegram_auth_status(
     return TelegramAuthStatusOut(**known)
 
 
+@router.post("/telegram/qr", response_model=TelegramQRStartOut, tags=["telegram"])
+async def telegram_qr(request: Request, response: Response, _: None = Depends(auth_rate_limit),
+                      user=Depends(require_admin), session: AsyncSession = Depends(get_session)):
+    from app.engines.contracts import TelegramAuthError
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await runtime.get_auth_service().start_qr(
+            session, user, get_session_factory(), request.app.state.qr_tasks
+        )
+    except TelegramAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/telegram/qr/status", response_model=TelegramAuthStepOut, tags=["telegram"])
+async def telegram_qr_status(payload: TelegramQRCheckIn, user=Depends(require_admin),
+                             session: AsyncSession = Depends(get_session)):
+    flow = await session.scalar(select(TelegramAuthFlow).where(
+        TelegramAuthFlow.flow_id == payload.flow_id, TelegramAuthFlow.user_id == user.id
+    ))
+    if flow is None:
+        raise HTTPException(status_code=404, detail="Запрос входа не найден.")
+    stage = flow.stage
+    if stage == "qr_requested" and flow.expires_at <= utcnow():
+        stage = "expired"
+    return TelegramAuthStepOut(flow_id=flow.flow_id, stage=stage)
+
+
 @router.post("/telegram/credentials", response_model=TelegramAuthStepOut, tags=["telegram"])
 async def telegram_send_code(
     payload: TelegramCredentialsIn,
@@ -285,7 +331,7 @@ async def telegram_send_code(
     from app.engines.contracts import TelegramAuthError
 
     try:
-        step = await service.send_code(session, user, payload.api_id, payload.api_hash.strip(), payload.phone.strip())
+        step = await service.send_code(session, user, payload.api_id, payload.api_hash, payload.phone.strip())
     except TelegramAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info("Telegram login code requested for user %s", user.id)
@@ -353,7 +399,12 @@ async def telegram_logout(
     session: AsyncSession = Depends(get_session),
 ) -> MessageOut:
     service = runtime.get_auth_service()
-    await service.logout(session)
+    from app.engines.contracts import TelegramAuthError
+
+    try:
+        await service.logout(session)
+    except TelegramAuthError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     await session.commit()
     await runtime.publish_event("collector.status", {"auth_state": "unauthorized"})
     return MessageOut(detail="Telegram-аккаунт отключён, session-файл удалён")

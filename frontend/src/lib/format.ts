@@ -285,12 +285,6 @@ export function pluralRu(n: number, one: string, few: string, many: string): str
   return many;
 }
 
-export function csvFilename(prefix = 'jobs'): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${prefix}-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.csv`;
-}
-
 /** Strip Telegram post markup for previews only. */
 export function previewTitle(title?: string | null) {
   const cleaned = stripMarkdown(title)

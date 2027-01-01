@@ -20,6 +20,27 @@ const parserPayload = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe('MonitoringPage', () => {
+  it('shows the measured backlog and requeues failed messages', async () => {
+    const user = userEvent.setup();
+    let failed = 2;
+    installFetchMock((url, init) => {
+      if (url.endsWith('/api/parser/retry') && init.method === 'POST') {
+        failed = 0;
+        return { body: { retried: 2 } };
+      }
+      if (url.endsWith('/api/parser/status')) return { body: parserPayload({
+        queue: { enabled: false, size: null, pending: 15 - failed, failed, lag_seconds: 68 },
+      }) };
+      return { body: [] };
+    });
+    renderPage(<MonitoringPage />);
+    expect(await screen.findByText('68 с')).toBeInTheDocument();
+    expect(screen.getByText('13')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Повторить обработку' }));
+    expect(await screen.findByTestId('parser-notice')).toHaveTextContent('Возвращено в очередь 2');
+    await waitFor(() => expect(screen.queryByText('Повторить обработку')).toBeNull());
+  });
+
   it('renders collector state, logs and start command hint', async () => {
     const user = userEvent.setup();
     const { calls } = installFetchMock((url, init) => {

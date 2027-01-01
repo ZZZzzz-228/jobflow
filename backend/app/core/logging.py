@@ -84,6 +84,7 @@ def configure_logging(level: str = "INFO", json_output: bool = False) -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("telethon").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").addFilter(SecretFilter())
+    logging.getLogger("uvicorn.error").addFilter(SecretFilter())
     root._jobagg_configured = True  # type: ignore[attr-defined]
 
 

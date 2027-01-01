@@ -39,6 +39,7 @@ export function SourcesPage() {
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['sources'] });
     void queryClient.invalidateQueries({ queryKey: ['parser'] });
+    void queryClient.invalidateQueries({ queryKey: ['telegram'] });
   };
 
   const create = useMutation({
@@ -46,7 +47,7 @@ export function SourcesPage() {
     onSuccess: (created) => {
       setUsername('');
       setFormError(null);
-      setNotice(`Источник @${created.username} добавлен. Нажмите «Возобновить», чтобы Collector начал загружать историю за ${created.initial_import_days} дн.`);
+      setNotice(`Источник @${created.username} добавлен. Нажмите «Активировать», чтобы загрузить историю за ${created.initial_import_days} дн.`);
       invalidate();
     },
     onError: (error) => setFormError((error as Error).message),
@@ -161,7 +162,7 @@ export function SourcesPage() {
                     <td className="px-4 py-2">
                       <div className="flex flex-wrap justify-end gap-1">
                         {source.status === 'paused' || source.status === 'pending' ? (
-                          <Button variant="ghost" size="sm" data-testid="source-resume" title={source.status === 'pending' ? 'Активировать' : 'Возобновить'} aria-label={source.status === 'pending' ? 'Активировать источник' : 'Возобновить источник'} onClick={() => resume.mutate(source.id)}><Play size={13} /></Button>
+                          <Button variant="ghost" size="sm" data-testid="source-resume" title={source.status === 'pending' ? 'Активировать' : 'Возобновить'} aria-label={source.status === 'pending' ? 'Активировать источник' : 'Возобновить источник'} onClick={() => resume.mutate(source.id)}><Play size={13} />{source.status === 'pending' ? 'Активировать' : 'Возобновить'}</Button>
                         ) : (
                           <Button variant="ghost" size="sm" data-testid="source-pause" title="Приостановить" aria-label="Приостановить источник" disabled={source.status !== 'active'} onClick={() => pause.mutate(source.id)}><Pause size={13} /></Button>
                         )}

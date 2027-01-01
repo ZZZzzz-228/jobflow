@@ -38,6 +38,31 @@ function renderSettings() {
 }
 
 describe('SettingsPage', () => {
+  it('uses server keys for QR login and shows the two-factor step', async () => {
+    const user = userEvent.setup();
+    installFetchMock(baseHandler((url) => {
+      if (url.endsWith('/telegram/qr')) return { body: { flow_id: 'qr1', image: 'data:image/svg+xml;base64,PHN2Zy8+' } };
+      if (url.endsWith('/telegram/qr/status')) return { body: { flow_id: 'qr1', stage: 'password_requested' } };
+    }, () => telegramStatus({ app_configured: true, auto_collect: true })));
+    renderSettings();
+    await user.click(await screen.findByText('Подключить по QR-коду'));
+    expect(await screen.findByTestId('telegram-password-input')).toBeInTheDocument();
+    expect(screen.queryByTestId('telegram-api-hash')).toBeNull();
+  });
+
+  it('sends just the phone when the app is configured', async () => {
+    const user = userEvent.setup();
+    const { calls } = installFetchMock(baseHandler((url) => {
+      if (url.endsWith('/telegram/credentials')) return { body: { flow_id: 'p1', stage: 'code_requested' } };
+    }, () => telegramStatus({ app_configured: true })));
+    renderSettings();
+    await user.click(await screen.findByText('По номеру телефона'));
+    await user.type(screen.getByTestId('telegram-phone'), '+79000000000');
+    await user.click(screen.getByTestId('telegram-send-code'));
+    expect(await screen.findByTestId('telegram-code-input')).toBeInTheDocument();
+    expect(calls.find(c => c.url.endsWith('/telegram/credentials'))?.body).toEqual({ phone: '+79000000000' });
+  });
+
   it('saves profile and preferences', async () => {
     const user = userEvent.setup();
     const { calls } = installFetchMock(baseHandler(() => undefined));

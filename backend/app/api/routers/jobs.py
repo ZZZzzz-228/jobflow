@@ -8,13 +8,15 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import String, cast, delete, func, or_, select
+from sqlalchemy import String, and_, cast, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_user, require_admin, resolve_data_owner_id
 from app.core.time import parse_iso_datetime, utcnow
-from app.db.models import Favorite, Job
+from app.db.models import Favorite, HiddenJob, Job, JobActivity
 from app.db.session import get_session
 from app.schemas.jobs import (
     BulkDeleteIn,
@@ -71,10 +73,19 @@ def _parse_datetime(value: str | None, field: str, *, end_of_day: bool = False) 
     return parsed
 
 
+def _viewer_filters(owner_id: int, viewer_id: int, *, only_hidden: bool, only_favorites: bool) -> list:
+    """Apply personal visibility before both pagination and CSV export."""
+    hidden = Job.id.in_(select(HiddenJob.job_id).where(HiddenJob.user_id == viewer_id))
+    conditions = [Job.user_id == owner_id, Job.deleted_at.is_(None), hidden if only_hidden else ~hidden]
+    if only_favorites:
+        conditions.append(Job.id.in_(select(Favorite.job_id).where(Favorite.user_id == viewer_id)))
+    return conditions
+
+
 def _build_job_filters(
     user_id: int,
     *,
-    viewer_id: int | None = None,
+    viewer_id: int,
     q: str | None,
     date_from: str | None,
     date_to: str | None,
@@ -89,8 +100,10 @@ def _build_job_filters(
     status_filter: str | None,
     only_new: bool,
     only_favorites: bool,
+    only_hidden: bool,
+    sqlite: bool = False,
 ) -> list:
-    conditions: list = [Job.user_id == user_id, Job.deleted_at.is_(None)]
+    conditions = _viewer_filters(user_id, viewer_id, only_hidden=only_hidden, only_favorites=only_favorites)
     if q:
         pattern = f"%{q.strip().lower()}%"
         conditions.append(
@@ -111,9 +124,15 @@ def _build_job_filters(
         conditions.append(Job.source_id == source_id)
     if keyword:
         pattern = f"%{keyword.strip().lower()}%"
+        # SQLite stores non-ASCII keywords as JSON escapes. Search decoded values.
+        if sqlite:
+            terms = func.json_each(Job.matched_keywords).table_valued("value")
+            keyword_match = select(1).select_from(terms).where(func.lower(terms.c.value).like(pattern)).exists()
+        else:
+            keyword_match = func.lower(cast(Job.matched_keywords, String)).like(pattern)
         conditions.append(
             or_(
-                func.lower(cast(Job.matched_keywords, String)).like(pattern),
+                keyword_match,
                 func.lower(func.coalesce(Job.title, "")).like(pattern),
                 func.lower(func.coalesce(Job.description, "")).like(pattern),
             )
@@ -137,9 +156,6 @@ def _build_job_filters(
         conditions.append(Job.status == status_filter.strip().lower())
     if only_new:
         conditions.append(Job.status == "new")
-    if only_favorites:
-        favorite_owner = viewer_id if viewer_id is not None else user_id
-        conditions.append(Job.id.in_(select(Favorite.job_id).where(Favorite.user_id == favorite_owner)))
     return conditions
 
 
@@ -174,6 +190,8 @@ async def list_jobs(
     status: str | None = Query(None, max_length=20),
     only_new: bool = Query(False),
     only_favorites: bool = Query(False),
+    only_hidden: bool = Query(False),
+    responses: Literal["all", "opened", "applied"] | None = Query(None),
 ) -> JobListOut:
     owner_id = await resolve_data_owner_id(session, user)
     sort_column = SORT_FIELDS.get(sort, Job.published_at)
@@ -194,8 +212,20 @@ async def list_jobs(
         status_filter=status,
         only_new=only_new,
         only_favorites=only_favorites,
+        only_hidden=only_hidden,
+        sqlite=session.get_bind().dialect.name == "sqlite",
     )
-    total = (await session.execute(select(func.count(Job.id)).where(*conditions))).scalar_one()
+    activity_join = and_(JobActivity.job_id == Job.id, JobActivity.user_id == user.id)
+    if responses == "opened":
+        conditions.extend([JobActivity.opened_at.is_not(None), JobActivity.applied_at.is_(None)])
+    elif responses == "applied":
+        conditions.append(JobActivity.applied_at.is_not(None))
+    elif responses == "all":
+        conditions.append(or_(JobActivity.opened_at.is_not(None), JobActivity.applied_at.is_not(None)))
+    count_query = select(func.count(Job.id))
+    if responses:
+        count_query = count_query.join(JobActivity, activity_join)
+    total = (await session.execute(count_query.where(*conditions))).scalar_one()
     ordering = sort_column.asc() if order == "asc" else sort_column.desc()
     if order == "desc":
         order_by = [ordering.nulls_last()]
@@ -205,18 +235,19 @@ async def list_jobs(
         order_by.append(Job.published_at.desc())
     order_by.append(Job.id.desc())
     statement = (
-        select(Job)
+        select(Job, JobActivity)
+        .outerjoin(JobActivity, activity_join)
         .where(*conditions)
         .options(selectinload(Job.publications))
         .order_by(*order_by)
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
-    jobs = (await session.execute(statement)).scalars().unique().all()
-    favorite_ids = await _favorite_ids(session, user.id, [job.id for job in jobs])
+    rows = (await session.execute(statement)).all()
+    favorite_ids = await _favorite_ids(session, user.id, [job.id for job, _ in rows])
     pages = max(1, (total + page_size - 1) // page_size)
     return JobListOut(
-        items=[job_to_out(job, is_favorite=job.id in favorite_ids) for job in jobs],
+        items=[job_to_out(job, is_favorite=job.id in favorite_ids, activity=activity) for job, activity in rows],
         total=total,
         page=page,
         page_size=page_size,
@@ -241,12 +272,11 @@ async def export_jobs_csv(
     user=Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     only_favorites: bool = Query(False),
+    only_hidden: bool = Query(False),
     status_filter: str | None = Query(None, alias="status", max_length=20),
 ) -> Response:
     owner_id = await resolve_data_owner_id(session, user)
-    conditions = [Job.user_id == owner_id, Job.deleted_at.is_(None)]
-    if only_favorites:
-        conditions.append(Job.id.in_(select(Favorite.job_id).where(Favorite.user_id == user.id)))
+    conditions = _viewer_filters(owner_id, user.id, only_hidden=only_hidden, only_favorites=only_favorites)
     if status_filter:
         conditions.append(Job.status == status_filter)
     jobs = (
@@ -303,7 +333,34 @@ async def get_job(
     owner_id = await resolve_data_owner_id(session, user)
     job = await _get_owned_job(session, job_id, owner_id)
     favorite_ids = await _favorite_ids(session, user.id, [job.id])
-    return job_to_detail(job, list(job.publications), is_favorite=job.id in favorite_ids)
+    activity = await session.get(JobActivity, (user.id, job.id))
+    return job_to_detail(job, list(job.publications), is_favorite=job.id in favorite_ids, activity=activity)
+
+
+@router.post("/{job_id}/activity/{action}")
+async def record_activity(
+    job_id: int,
+    action: Literal["opened", "applied", "undo"],
+    user=Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, str]:
+    owner_id = await resolve_data_owner_id(session, user)
+    await _get_owned_job(session, job_id, owner_id)
+    if action == "undo":
+        await session.execute(
+            update(JobActivity)
+            .where(JobActivity.user_id == user.id, JobActivity.job_id == job_id)
+            .values(applied_at=None)
+        )
+    else:
+        insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
+        values = {"opened_at" if action == "opened" else "applied_at": utcnow()}
+        await session.execute(
+            insert(JobActivity).values(user_id=user.id, job_id=job_id, **values)
+            .on_conflict_do_update(index_elements=["user_id", "job_id"], set_=values)
+        )
+    await session.commit()
+    return {"action": action}
 
 
 @router.patch("/{job_id}", response_model=JobOut)
@@ -324,7 +381,8 @@ async def update_job(
     await session.commit()
     await session.refresh(job, attribute_names=["publications"])
     favorite_ids = await _favorite_ids(session, user.id, [job.id])
-    return job_to_out(job, is_favorite=job.id in favorite_ids)
+    activity = await session.get(JobActivity, (user.id, job.id))
+    return job_to_out(job, is_favorite=job.id in favorite_ids, activity=activity)
 
 
 @router.delete("/{job_id}", status_code=status.HTTP_200_OK)
@@ -338,6 +396,36 @@ async def delete_job(
     job.status = "archived"
     await session.commit()
     return {"detail": "Вакансия удалена", "id": job_id}
+
+
+@router.post("/{job_id}/hidden")
+async def hide_job(
+    job_id: int,
+    user=Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, bool]:
+    owner_id = await resolve_data_owner_id(session, user)
+    await _get_owned_job(session, job_id, owner_id)
+    # Avoid a read-then-insert race if two tabs hide the same job.
+    insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
+    await session.execute(
+        insert(HiddenJob).values(user_id=user.id, job_id=job_id).on_conflict_do_nothing()
+    )
+    await session.commit()
+    return {"hidden": True}
+
+
+@router.delete("/{job_id}/hidden")
+async def unhide_job(
+    job_id: int,
+    user=Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, bool]:
+    owner_id = await resolve_data_owner_id(session, user)
+    await _get_owned_job(session, job_id, owner_id)
+    await session.execute(delete(HiddenJob).where(HiddenJob.user_id == user.id, HiddenJob.job_id == job_id))
+    await session.commit()
+    return {"hidden": False}
 
 
 @router.post("/{job_id}/favorite", response_model=JobOut)
@@ -355,7 +443,7 @@ async def add_favorite(
         session.add(Favorite(user_id=user.id, job_id=job.id))
     await session.commit()
     await session.refresh(job, attribute_names=["publications"])
-    return job_to_out(job, is_favorite=True)
+    return job_to_out(job, is_favorite=True, activity=await session.get(JobActivity, (user.id, job.id)))
 
 
 @router.delete("/{job_id}/favorite", response_model=JobOut)
@@ -369,5 +457,5 @@ async def remove_favorite(
     await session.execute(delete(Favorite).where(Favorite.user_id == user.id, Favorite.job_id == job.id))
     await session.commit()
     await session.refresh(job, attribute_names=["publications"])
-    return job_to_out(job, is_favorite=False)
+    return job_to_out(job, is_favorite=False, activity=await session.get(JobActivity, (user.id, job.id)))
 

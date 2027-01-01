@@ -12,6 +12,8 @@ data
 **/data
 backend/tests
 backups
+perf
+*.log
 .env
 **/.env
 **/.env.*

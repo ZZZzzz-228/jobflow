@@ -22,7 +22,36 @@ from app.engines.contracts import (
     ProcessOutcome,
 )
 from app.main import create_app
-from tests.conftest import TEST_PASSWORD, configure_test_env, create_job, create_source
+from tests.conftest import (
+    TEST_PASSWORD,
+    configure_test_env,
+    create_job,
+    create_message,
+    create_source,
+    register_verified,
+)
+
+
+async def test_queue_status_and_manual_retry(api_env):
+    client, factory = api_env["client"], api_env["session_factory"]
+    tokens = await register(client, factory)
+    headers = auth_headers(tokens)
+    async with factory() as session:
+        source = await create_source(session, tokens["user"]["id"])
+        waiting = await create_message(session, source)
+        waiting.created_at = datetime.now(UTC) - timedelta(seconds=60)
+        failed = await create_message(session, source, telegram_message_id=101)
+        failed.attempts = 5
+        failed.error = "TimeoutError"
+        await create_message(session, source, telegram_message_id=102, is_processed=True)
+        await session.commit()
+    status = (await client.get("/api/parser/status", headers=headers)).json()
+    assert status["queue"]["pending"] == status["collector"]["queue_size"] == 1
+    assert status["queue"]["failed"] == 1 and status["queue"]["lag_seconds"] >= 60
+    for count in (1, 0):
+        assert (await client.post("/api/parser/retry", headers=headers)).json() == {"retried": count}
+    queue = (await client.get("/api/parser/status", headers=headers)).json()["queue"]
+    assert queue["pending"] == 2 and queue["failed"] == 0
 
 
 @pytest_asyncio.fixture
@@ -78,13 +107,7 @@ async def register(
     *,
     role: str = "admin",
 ) -> dict:
-    response = await client.post(
-        "/api/auth/register", json={"email": email, "password": TEST_PASSWORD, "username": "tester"}
-    )
-    assert response.status_code == 201, response.text
-    registered = response.json()
-    assert registered["approval_status"] == "pending"
-    assert "access_token" not in registered
+    registered = await register_verified(client, email, "tester")
     async with session_factory() as session:
         account = await session.get(User, registered["user"]["id"])
         assert account is not None
@@ -102,7 +125,10 @@ def auth_headers(tokens: dict) -> dict[str, str]:
     return {"Authorization": f"Bearer {tokens['access_token']}"}
 
 
-async def test_health_and_auth_flow(api_env: dict) -> None:
+async def test_health_and_auth_flow(api_env: dict, monkeypatch) -> None:
+    from app.services import registration
+
+    monkeypatch.setattr(registration, "mail_enabled", lambda: True)
     client: httpx.AsyncClient = api_env["client"]
     health = await client.get("/api/health")
     assert health.status_code == 200

@@ -80,6 +80,7 @@ function Start-Background([string]$Title, [string]$FilePath, [string]$ArgumentLi
 }
 
 try {
+    $env:COLLECTOR_ENABLED = if ($NoWorker) { 'false' } else { 'true' }
     Start-Background 'Backend API (http://127.0.0.1:8000)' $python '-m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload' $backend
     $backendReady = $false
     for ($i = 0; $i -lt 30; $i++) {
@@ -91,10 +92,6 @@ try {
     }
     if (-not $backendReady) { Write-Host 'Предупреждение: backend пока не отвечает на /api/health (проверьте его окно/логи).' }
 
-    if (-not $NoWorker) {
-        Start-Background 'Telegram Collector (local)' $python '-m app.worker.local_collector' $backend
-        Write-Host '    Collector запустится только после авторизации Telegram в разделе "Настройки".'
-    }
     if (-not $NoFrontend) {
         # pnpm.ps1 is a PowerShell script that cannot be started directly with Start-Process; prefer pnpm.cmd.
         $pnpm = (Get-Command pnpm.cmd -ErrorAction SilentlyContinue)

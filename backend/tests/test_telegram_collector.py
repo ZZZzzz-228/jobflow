@@ -22,6 +22,7 @@ from app.db.models import (
 )
 from app.engines.contracts import TelegramAuthError
 from app.engines.parser.pipeline import MessageProcessor
+from app.engines.parser.queue import due_ids, queue_stats, requeue_failed
 from app.engines.telegram.auth_service import TelegramAuthService, mask_phone, normalize_phone
 from app.engines.telegram.collector import Collector
 from app.engines.telegram.gateway import (
@@ -260,6 +261,9 @@ async def test_auth_flow_two_factor_and_wrong_code(session_factory, user):
         step3 = await service.submit_password(session, step.flow_id, "correct-password")
         assert step3.stage == "completed"
 
+        with pytest.raises(TelegramAuthError):
+            await service.send_code(session, user, 123, "hash", "+79995550012")
+        await service.logout(session)
         # Wrong code on a new flow is rejected with a safe error.
         step_new = await service.send_code(session, user, 123, "hash", "+79995550012")
         next_errors.append(PhoneCodeInvalidError("invalid code"))
@@ -331,7 +335,8 @@ async def test_collector_imports_only_recent_history_and_processes_new(session_f
     # New live message arrives through event handler.
     assert len(gateway.handlers) == 1
     live = {"id": 10, "message": {"id": 10, "text": "Python разработчик удаленно $2500", "date": now, "chat_id": chat_id}}
-    gateway.handlers[0](live)
+    live["message"].update(chat_id=-1000000000000 - chat_id, peer_id={"channel_id": chat_id})
+    await gateway.handlers[0](live)
     await asyncio.sleep(0.3)
     collector.request_stop()
     await asyncio.wait_for(task, timeout=5)
@@ -364,6 +369,94 @@ async def test_collector_imports_only_recent_history_and_processes_new(session_f
         assert fresh_source.history_loaded is True
     names = [t for t, _ in events]
     assert "collector.status" in names and "collector.message" in names
+
+
+async def test_live_before_restart_does_not_skip_earlier_posts(session_factory, user):
+    async with session_factory() as session:
+        source = await create_source(session, user.id)
+        source.last_scanned_id = 9
+        source.history_loaded = True
+        await session.commit()
+        chat_id = source.telegram_chat_id
+    gateway = FakeGateway()
+    first = Collector(gateway, session_factory)
+    now = datetime.now(UTC)
+    live = _raw(11, "Python developer remote", now, chat_id)
+    await first._on_new_event(live)
+    await first._on_new_event(live)
+    async with session_factory() as session:
+        assert len(await due_ids(session)) == 1
+    restarted = Collector(gateway, session_factory)
+    await restarted._drain_queue()
+    gateway.history = [_raw(10, "Python developer remote", now, chat_id), live]
+    await restarted._catch_up()
+    assert gateway.iter_calls[-1]["min_id"] == 9
+    async with session_factory() as session:
+        assert await due_ids(session) == []
+        assert await session.scalar(select(func.count(TelegramMessage.id))) == 2
+        assert await session.scalar(select(func.count(JobSource.id))) == 2
+        assert (await session.get(CollectorState, 1)).messages_processed == 2
+
+
+async def test_transient_error_succeeds_on_next_due_attempt(session_factory, user, monkeypatch):
+    async with session_factory() as session:
+        source = await create_source(session, user.id)
+        row_id = (await create_message(session, source)).id
+        await session.commit()
+    processor = MessageProcessor()
+    collector = Collector(FakeGateway(), session_factory, processor=processor)
+
+    async def fail(*args):
+        raise TimeoutError("temporary")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(processor, "_process", fail)
+        await collector._drain_queue()
+    async with session_factory() as session:
+        message = await session.get(TelegramMessage, row_id)
+        assert message.retry_at is not None
+        message.retry_at = datetime.now(UTC) - timedelta(seconds=1)
+        await session.commit()
+    await collector._drain_queue()
+    async with session_factory() as session:
+        message = await session.get(TelegramMessage, row_id)
+        assert message.is_processed and message.error is None and message.retry_at is None
+        assert await session.scalar(select(func.count(JobSource.id))) == 1
+
+
+async def test_failed_posts_retry_then_pause_and_recover(session_factory, user, monkeypatch):
+    async with session_factory() as session:
+        source = await create_source(session, user.id)
+        message = await create_message(session, source)
+        await session.commit()
+        row_id = message.id
+    processor = MessageProcessor()
+
+    async def fail(*args):
+        raise TimeoutError("temporary")
+
+    monkeypatch.setattr(processor, "_process", fail)
+    collector = Collector(FakeGateway(), session_factory, processor=processor)
+    for attempt in range(1, 6):
+        await collector._drain_queue()
+        async with session_factory() as session:
+            row = await session.get(TelegramMessage, row_id)
+            assert row.attempts == attempt and not row.is_processed
+            assert not await due_ids(session)
+            if attempt < 5:
+                assert row.retry_at > datetime.now(UTC)
+                row.retry_at = datetime.now(UTC) - timedelta(seconds=1)
+                await session.commit()
+    async with session_factory() as session:
+        assert (await queue_stats(session, user.id))[:2] == (0, 1)
+        assert await session.get(CollectorState, 1) is None
+        assert await requeue_failed(session, user.id) == 1
+    await Collector(FakeGateway(), session_factory)._drain_queue()
+    async with session_factory() as session:
+        row = await session.get(TelegramMessage, row_id)
+        assert row.is_processed and row.error is None and row.retry_at is None
+        assert (await session.get(CollectorState, 1)).messages_processed == 1
+        assert await queue_stats(session, user.id) == (0, 0, 0)
 
 
 async def test_collector_idempotent_on_reprocessing(session_factory, user):
@@ -485,3 +578,79 @@ async def test_worker_imports_and_collector_from_database(session_factory, tmp_p
     _ = run_local_collector
     _ = base64, create_message
 
+
+
+@pytest.mark.parametrize("result", ["completed", "password_requested", "expired"])
+async def test_qr_login_and_autostart(session_factory, user, result):
+    from app.services.autocollect import should_start
+
+    class QR(FakeGateway):
+        url = "tg://login?token=local-test"
+        expires = datetime.now(UTC) + timedelta(seconds=30)
+
+        async def qr_login(self):
+            self.session_file.touch()
+            return self
+
+        async def wait(self):
+            if result == "expired":
+                raise TimeoutError
+            if result == "password_requested":
+                raise SessionPasswordNeededError
+            return self.me
+
+    settings = get_settings().model_copy(update={"telegram_api_id": 123, "telegram_api_hash": "test-app-hash"})
+    service = TelegramAuthService(gateway_factory=QR, settings=settings)
+    tasks = set()
+    assert not await should_start(session_factory)
+    async with session_factory() as session:
+        response = await service.start_qr(session, user, session_factory, tasks)
+        assert response["image"].startswith("data:image/svg+xml;base64,")
+        assert "test-app-hash" not in str(response)
+    await asyncio.gather(*tasks)
+    async with session_factory() as session:
+        flow = await session.scalar(select(TelegramAuthFlow).where(TelegramAuthFlow.flow_id == response["flow_id"]))
+        assert flow.stage == result
+        if result == "expired":
+            assert not Path(flow.session_file).exists()
+            assert not await should_start(session_factory)
+            return
+        if result == "password_requested":
+            assert not await should_start(session_factory)
+            assert (await service.submit_password(session, flow.flow_id, "test-password")).stage == "completed"
+        assert await should_start(session_factory)
+        state = await ensure_collector_state(session)
+        state.stop_requested_at = datetime.now(UTC)
+        await session.commit()
+        assert not await should_start(session_factory)
+        await service.logout(session)
+        stored = TelegramAuthService(gateway_factory=QR)
+        assert (await stored.status(session))["app_configured"]
+        step = await stored.send_code(session, user, None, None, "+79995550012")
+        assert step.stage == "code_requested"
+
+
+async def test_supervisor_starts_local_worker_after_login(session_factory, user, monkeypatch):
+    from app.services import autocollect
+    from app.worker import worker
+
+    service = TelegramAuthService(gateway_factory=FakeGateway)
+    async with session_factory() as session:
+        step = await service.send_code(session, user, 123, "test-api-hash", "+79995550012")
+        await service.submit_code(session, step.flow_id, "12345")
+    started = asyncio.Event()
+
+    async def local_worker(ctx):
+        assert ctx["session_factory"] is session_factory
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(worker, "run_collector", local_worker)
+    monkeypatch.setattr(autocollect, "get_session_factory", lambda: session_factory)
+    monkeypatch.setattr(autocollect, "get_settings", lambda: get_settings().model_copy(update={"redis_url": ""}))
+    task = asyncio.create_task(autocollect.supervise_collector())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

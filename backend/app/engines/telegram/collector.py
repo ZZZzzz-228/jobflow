@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
@@ -17,6 +19,7 @@ from app.core.logging import get_logger
 from app.core.time import as_utc, utcnow
 from app.db.models import CollectorState, ParserLog, Source, TelegramMessage
 from app.engines.contracts import ProcessOutcome
+from app.engines.parser.queue import due_ids
 from app.engines.telegram import state as collector_state
 from app.engines.telegram.credentials import (
     AuthorizedCredential,
@@ -75,7 +78,11 @@ def _normalize_raw_message(raw: Any, *, chat_id: int | None = None) -> dict[str,
             published = None
     if not isinstance(published, datetime):
         published = utcnow()
-    resolved_chat = chat_id
+    # Stored sources use the entity's id. Live Telethon chat_id is a marked peer id.
+    peer = _attr(raw, "peer_id", default=None)
+    if chat_id is None and _attr(peer, "user_id", default=None) is not None:
+        return None
+    resolved_chat = chat_id if chat_id is not None else _attr(peer, "channel_id", "chat_id", default=None)
     if resolved_chat is None:
         resolved_chat = _attr(raw, "chat_id", default=None)
     if resolved_chat is None:
@@ -120,7 +127,7 @@ class Collector:
         self._on_connected = on_connected
         self._stop_event = asyncio.Event()
         self._started_at: datetime | None = None
-        self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1000)
+        self._new_messages = asyncio.Event()
         self._handler: Callable[[Any], Awaitable[None]] | None = None
         self._log_timestamp = utcnow()
 
@@ -174,59 +181,60 @@ class Collector:
             self.processor = MessageProcessor()
         return self.processor
 
-    async def _find_source(self, session: AsyncSession, chat_id: int | None) -> Source | None:
-        statement = (
-            select(Source)
-            .where(Source.status == "active", Source.deleted_at.is_(None))
-            .order_by(Source.id.asc())
-        )
-        sources = list((await session.execute(statement)).scalars().all())
-        if not sources:
-            return None
-        if chat_id is not None:
-            for source in sources:
-                if source.telegram_chat_id is not None and int(source.telegram_chat_id) == int(chat_id):
-                    return source
-            return None
-        return None
-
-    async def _ingest(self, item: dict[str, Any], *, is_history: bool) -> ProcessOutcome | None:
-        """Persist a message idempotently and run it through the configured processor."""
-        message_id = int(item["id"])
+    async def _store(self, item: dict[str, Any], *, is_history: bool, scanned: bool) -> int | None:
+        """Commit the raw post and scan cursor together, before running any parser."""
         chat_id = item.get("chat_id")
+        if chat_id is None:
+            return None
+        message_id = int(item["id"])
         async with self.session_factory() as session:
-            source = await self._find_source(session, chat_id)
+            source = await session.scalar(
+                select(Source)
+                .where(Source.status == "active", Source.deleted_at.is_(None), Source.telegram_chat_id == chat_id)
+                .order_by(Source.id)
+                .limit(1)
+            )
             if source is None:
                 return None
-            effective_chat_id = source.telegram_chat_id if source.telegram_chat_id is not None else int(chat_id or 0)
-            existing = (
-                await session.execute(
-                    select(TelegramMessage).where(
-                        TelegramMessage.telegram_chat_id == effective_chat_id,
-                        TelegramMessage.telegram_message_id == message_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if existing is not None and existing.is_processed:
-                return None
-            if existing is None:
-                existing = TelegramMessage(
+            insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
+            statement = (
+                insert(TelegramMessage)
+                .values(
                     source_id=source.id,
-                    telegram_chat_id=effective_chat_id,
+                    telegram_chat_id=chat_id,
                     telegram_message_id=message_id,
                     text=item.get("text") or "",
                     published_at=as_utc(item["date"]) if isinstance(item.get("date"), datetime) else utcnow(),
                     message_url=f"https://t.me/{source.username}/{message_id}",
                     is_history=is_history,
-                    is_processed=False,
                 )
-                session.add(existing)
-                await session.commit()
-            message_row_id = existing.id
-            source_id = source.id
-            published_at = as_utc(existing.published_at) if existing.published_at is not None else utcnow()
+                .on_conflict_do_nothing(index_elements=["telegram_chat_id", "telegram_message_id"])
+                .returning(TelegramMessage.id)
+            )
+            row_id = await session.scalar(statement)
+            if scanned and message_id > (source.last_scanned_id or 0):
+                source.last_scanned_id = message_id
+            await session.commit()
+            return row_id
 
+    async def _ingest(self, item: dict[str, Any], *, is_history: bool) -> ProcessOutcome | None:
+        """Import one post from the ordered Telegram history iterator."""
+        row_id = await self._store(item, is_history=is_history, scanned=True)
+        if row_id is None:
+            return None
+        return await self._process_stored(row_id)
+
+    async def _process_stored(self, message_row_id: int) -> ProcessOutcome | None:
+        async with self.session_factory() as session:
+            existing = await session.get(TelegramMessage, message_row_id)
+            if existing is None or existing.is_processed:
+                return None
+            message_id = existing.telegram_message_id
+            source_id = existing.source_id
+            published_at = as_utc(existing.published_at)
             outcome: ProcessOutcome = await self._load_processor().process(session, existing)
+            if not existing.is_processed or outcome.reason == "already_processed":
+                return outcome
 
             async with self.session_factory() as state_session:
                 state = await collector_state.record_message_processed(
@@ -242,11 +250,7 @@ class Collector:
                     if source_row.last_message_at is None or published_at > as_utc(source_row.last_message_at):
                         source_row.last_message_at = published_at
                     source_row.last_import_at = utcnow()
-                    even_if_history = source_row
-                    _ = even_if_history
-                    await state_session.commit()
-                else:
-                    await state_session.commit()
+                await state_session.commit()
             await self._emit(
                 "collector.message",
                 {
@@ -260,32 +264,19 @@ class Collector:
             )
             return outcome
 
-    async def _handle_queued(self, item: dict[str, Any]) -> None:
-        try:
-            await self._ingest(item, is_history=False)
-        except FloodWaitError:
-            raise
-        except Exception as exc:
-            logger.warning("Collector failed to process message %s: %s", item.get("id"), type(exc).__name__)
-
-    def _on_new_event(self, event_or_message: Any) -> None:
-        """Gateway callback for real-time messages; must be cheap and non-blocking."""
+    async def _on_new_event(self, event_or_message: Any) -> None:
+        """The gateway awaits persistence. Only a wake-up signal is held in memory."""
         if self._stop_event.is_set():
             return
-        normalized = _normalize_raw_message(event_or_message)
-        if normalized is None:
+        item = _normalize_raw_message(event_or_message)
+        if item is None:
             return
         try:
-            self._queue.put_nowait(normalized)
-        except asyncio.QueueFull:
-            try:
-                self._queue.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-            try:
-                self._queue.put_nowait(normalized)
-            except asyncio.QueueFull:
-                logger.warning("Collector queue is full; message %s dropped", normalized["id"])
+            if await self._store(item, is_history=False, scanned=False) is not None:
+                self._new_messages.set()
+        except Exception:
+            # The next ordered scan still starts before this post.
+            logger.exception("Live insert failed, will recover from Telegram history")
 
     async def _wait_flood(self, exc: FloodWaitError, context: str) -> None:
         seconds = max(1, int(getattr(exc, "seconds", 1) or 1))
@@ -325,11 +316,12 @@ class Collector:
             source = await session.get(Source, source_id)
             days = int((source.initial_import_days if source else None) or settings.collector_initial_import_days or 7)
         cutoff = utcnow() - timedelta(days=max(1, days))
+        completed = await self._import_history_once(entity, chat_id, cutoff)
+        if not completed:
+            return
         async with self.session_factory() as session:
             source = await session.get(Source, source_id)
-            imported = await self._import_history_once(source, username, entity, chat_id, cutoff)
-            _ = imported
-            if source is not None:
+            if source is not None and source.status == "active" and source.deleted_at is None:
                 source.history_loaded = True
                 source.last_import_at = utcnow()
                 await self._log(
@@ -342,10 +334,7 @@ class Collector:
                 )
                 await session.commit()
 
-    async def _import_history_once(
-        self, source: Source | None, username: str, entity: Any, chat_id: int, cutoff: datetime
-    ) -> int:
-        imported = 0
+    async def _import_history_once(self, entity: Any, chat_id: int, cutoff: datetime) -> bool:
         attempts = 0
         while not self._stop_event.is_set():
             try:
@@ -360,18 +349,14 @@ class Collector:
                         continue
                     if normalized["date"] < cutoff:
                         continue
-                    outcome = await self._ingest(normalized, is_history=True)
-                    if outcome is not None:
-                        imported += 1
-                return imported
+                    await self._ingest(normalized, is_history=True)
+                return not self._stop_event.is_set()
             except FloodWaitError as exc:
                 attempts += 1
                 await self._wait_flood(exc, "history")
                 if attempts >= 5:
-                    return imported
-            except (TelegramConnectionError, TelegramGatewayError, ConnectionError, TimeoutError, OSError):
-                raise
-        return imported
+                    return False
+        return False
 
     async def _sync_sources(self) -> int:
         """Check active sources and import history for sources whose history is not loaded yet."""
@@ -391,6 +376,8 @@ class Collector:
         for source_id, username, history_loaded, chat_id, _title in snapshot:
             if self._stop_event.is_set():
                 break
+            if history_loaded and chat_id is not None:
+                continue
             try:
                 entity = await self.gateway.get_entity(chat_id if chat_id else f"@{username}")
             except FloodWaitError as exc:
@@ -437,10 +424,8 @@ class Collector:
             imported_sources += 1
         return imported_sources
 
-    async def _catch_up(self, *, after_reconnect: bool) -> None:
-        """Fetch messages newer than each source's last processed id after a restart."""
-        if not after_reconnect:
-            return
+    async def _catch_up(self) -> None:
+        """Fetch missed posts at startup and periodically for channels without live updates."""
         async with self.session_factory() as session:
             rows = list(
                 (
@@ -454,21 +439,20 @@ class Collector:
                 ).scalars().all()
             )
             snapshot = [
-                (row.id, row.username, int(row.last_message_id or 0), row.telegram_chat_id)
+                (row.id, row.username, int(row.last_scanned_id or 0), row.telegram_chat_id, row.created_at)
                 for row in rows
             ]
-        for _source_id, username, last_message_id, chat_id in snapshot:
+        for _source_id, username, last_message_id, chat_id, created_at in snapshot:
             if self._stop_event.is_set():
                 return
-            if last_message_id <= 0:
-                continue
             try:
                 entity = await self.gateway.get_entity(chat_id if chat_id else f"@{username}")
                 attempts = 0
                 while not self._stop_event.is_set():
                     try:
                         iterator = self.gateway.iter_messages(
-                            entity, limit=None, offset_date=None, min_id=last_message_id
+                            entity, limit=None, min_id=last_message_id,
+                            offset_date=None if last_message_id else min(created_at, utcnow() - timedelta(days=1)),
                         )
                         if inspect.isawaitable(iterator):
                             iterator = await iterator
@@ -488,26 +472,17 @@ class Collector:
             except Exception:
                 logger.exception("Catch-up failed for @%s", username)
 
-    async def _drain_queue(self, *, reconnect_after_flood: bool = False) -> bool:
-        """Process all currently queued live messages. Returns True on FloodWait."""
-        flooded = False
-        while not self._stop_event.is_set():
-            try:
-                item = self._queue.get_nowait()
-            except asyncio.QueueEmpty:
-                return flooded
-            try:
-                await self._handle_queued(item)
-            except FloodWaitError as exc:
-                await self._wait_flood(exc, "live")
-                # Retry the same message after the pause.
-                try:
-                    self._queue.put_nowait(item)
-                except asyncio.QueueFull:
-                    pass
-                flooded = True
-                return flooded
-        return flooded
+    async def _drain_queue(self) -> None:
+        """One collector owns the session lock. Limit each batch to service heartbeats."""
+        self._new_messages.clear()
+        async with self.session_factory() as session:
+            batch = await due_ids(session)
+        for row_id in batch:
+            if self._stop_event.is_set():
+                return
+            await self._process_stored(row_id)
+        if batch:
+            self._new_messages.set()
 
     async def _run_loop(self) -> None:
         settings = self._get_settings()
@@ -540,11 +515,14 @@ class Collector:
                                 state.telegram_username = str(raw_username).lstrip("@")
                         await session.commit()
                     await self._emit("collector.status", {"status": "running"})
+                    await self._drain_queue()
                     await self._sync_sources()
-                    await self._catch_up(after_reconnect=True)
+                    await self._catch_up()
                     backoff = base_delay
                     last_heartbeat = utcnow()
                     last_sync_check = utcnow()
+                    last_catch_up = utcnow()
+                    last_drain = utcnow()
                     if self._on_connected is not None:
                         self._on_connected()
 
@@ -552,11 +530,10 @@ class Collector:
                         if await self._check_stop_requested():
                             self._stop_event.set()
                             break
-                        flooded = await self._drain_queue()
-                        if flooded:
-                            backoff = base_delay
-                            last_heartbeat = utcnow()
                         now = utcnow()
+                        if self._new_messages.is_set() or (now - last_drain).total_seconds() >= 1:
+                            await self._drain_queue()
+                            last_drain = utcnow()
                         if (now - last_heartbeat).total_seconds() >= 2.0:
                             last_heartbeat = now
                             async with self.session_factory() as session:
@@ -567,7 +544,10 @@ class Collector:
                         if (now - last_sync_check).total_seconds() >= 5.0:
                             last_sync_check = now
                             await self._sync_sources()
-                        if self._queue.empty():
+                        if (now - last_catch_up).total_seconds() >= 120:
+                            await self._catch_up()
+                            last_catch_up = utcnow()
+                        if not self._new_messages.is_set():
                             await self._sleep(self._idle_interval)
                 except asyncio.CancelledError:
                     raise

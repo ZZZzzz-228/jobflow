@@ -36,22 +36,22 @@ describe('AdminUsersPage', () => {
     const rows = screen.getAllByTestId('admin-user-row');
     expect(rows).toHaveLength(4);
 
-    expect(within(rows[0]).getByTestId('admin-user-status')).toHaveTextContent('Ожидает одобрения');
-    expect(within(rows[0]).getByTestId('admin-approve-2')).toBeInTheDocument();
+    expect(within(rows[0]).getByTestId('admin-user-status')).toHaveTextContent('Почта не подтверждена');
+    expect(within(rows[0]).queryByTestId('admin-approve-2')).toBeNull();
     expect(within(rows[0]).getByTestId('admin-reject-2')).toBeInTheDocument();
     expect(within(rows[1]).getByText('Администратор')).toBeInTheDocument();
     expect(within(rows[1]).queryByTestId(/admin-approve/)).toBeNull();
     expect(within(rows[1]).queryByTestId(/admin-reject/)).toBeNull();
     expect(within(rows[2]).queryByTestId('admin-approve-3')).toBeNull();
     expect(within(rows[2]).getByTestId('admin-reject-3')).toBeInTheDocument();
-    expect(within(rows[3]).getByText('Отклонён')).toBeInTheDocument();
-    expect(within(rows[3]).getByTestId('admin-approve-4')).toHaveTextContent('Одобрить снова');
+    expect(within(rows[3]).getByText('Заблокирован')).toBeInTheDocument();
+    expect(within(rows[3]).getByTestId('admin-approve-4')).toHaveTextContent('Восстановить доступ');
     expect(within(rows[3]).queryByTestId('admin-reject-4')).toBeNull();
   });
 
-  it('approves a pending registration and refreshes the list', async () => {
+  it('restores access and refreshes the list', async () => {
     const user = userEvent.setup();
-    let items = [pendingUser];
+    let items = [{ ...pendingUser, approval_status: 'rejected' }];
     const { calls } = installFetchMock((url, init) => {
       if (url.endsWith('/api/admin/users/2/approve') && init.method === 'POST') {
         items = [{ ...pendingUser, approval_status: 'approved' }];
@@ -64,9 +64,9 @@ describe('AdminUsersPage', () => {
     renderPage(<AdminUsersPage />, { auth: { role: 'admin' } });
     await user.click(await screen.findByTestId('admin-approve-2'));
 
-    expect(await screen.findByTestId('admin-notice')).toHaveTextContent('Доступ для Иван одобрен');
+    expect(await screen.findByTestId('admin-notice')).toHaveTextContent('Доступ для Иван восстановлен');
     await waitFor(() => expect(screen.queryByTestId('admin-approve-2')).toBeNull());
-    expect(screen.getByTestId('admin-user-status')).toHaveTextContent('Одобрен');
+    expect(screen.getByTestId('admin-user-status')).toHaveTextContent('Активен');
     expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/admin/users/2/approve'))).toBe(true);
   });
 
@@ -85,9 +85,9 @@ describe('AdminUsersPage', () => {
     renderPage(<AdminUsersPage />, { auth: { role: 'admin' } });
     await user.click(await screen.findByTestId('admin-reject-3'));
 
-    expect(await screen.findByTestId('admin-notice')).toHaveTextContent('Доступ для Анна отклонён');
-    await waitFor(() => expect(screen.getByTestId('admin-user-status')).toHaveTextContent('Отклонён'));
-    expect(screen.getByTestId('admin-approve-3')).toHaveTextContent('Одобрить снова');
+    expect(await screen.findByTestId('admin-notice')).toHaveTextContent('Доступ для Анна закрыт');
+    await waitFor(() => expect(screen.getByTestId('admin-user-status')).toHaveTextContent('Заблокирован'));
+    expect(screen.getByTestId('admin-approve-3')).toHaveTextContent('Восстановить доступ');
   });
 
   it('filters by status and shows an empty state', async () => {
@@ -101,7 +101,7 @@ describe('AdminUsersPage', () => {
     renderPage(<AdminUsersPage />, { auth: { role: 'admin' } });
     expect(await screen.findByText('Анна')).toBeInTheDocument();
     await user.click(screen.getByTestId('admin-filter-pending'));
-    expect(await screen.findByTestId('admin-empty')).toHaveTextContent('Новых заявок нет');
+    expect(await screen.findByTestId('admin-empty')).toHaveTextContent('Пользователей нет');
     expect(calls.some((c) => c.url.includes('/api/admin/users?status=pending'))).toBe(true);
   });
 

@@ -9,15 +9,15 @@ type StatusFilter = '' | 'pending' | 'approved' | 'rejected';
 
 const FILTERS: { value: StatusFilter; label: string }[] = [
   { value: '', label: 'Все' },
-  { value: 'pending', label: 'Ожидают' },
-  { value: 'approved', label: 'Одобрены' },
-  { value: 'rejected', label: 'Отклонены' },
+  { value: 'pending', label: 'Без подтверждения' },
+  { value: 'approved', label: 'Активные' },
+  { value: 'rejected', label: 'Заблокированные' },
 ];
 
 const STATUS_LABELS: Record<string, string> = {
-  pending: 'Ожидает одобрения',
-  approved: 'Одобрен',
-  rejected: 'Отклонён',
+  pending: 'Почта не подтверждена',
+  approved: 'Активен',
+  rejected: 'Заблокирован',
 };
 
 function statusTone(status: string): 'ok' | 'danger' | 'warn' {
@@ -51,8 +51,8 @@ export function AdminUsersPage() {
     mutationFn: ({ id, action }: { id: number; action: 'approve' | 'reject' }) =>
       action === 'approve' ? api.admin.approve(id) : api.admin.reject(id),
     onSuccess: (updated, variables) => {
-      const name = updated.username || updated.email;
-      setNotice(variables.action === 'approve' ? `Доступ для ${name} одобрен` : `Доступ для ${name} отклонён`);
+      const name = updated.username || updated.email || 'Telegram';
+      setNotice(variables.action === 'approve' ? `Доступ для ${name} восстановлен` : `Доступ для ${name} закрыт`);
       refresh();
     },
   });
@@ -65,7 +65,7 @@ export function AdminUsersPage() {
     <div>
       <PageHeader
         title="Пользователи"
-        description="Одобряйте регистрации и управляйте доступом к сайту. Без одобрения администратора войти нельзя."
+        description="Управляйте доступом к сайту. Новые пользователи подтверждают регистрацию самостоятельно."
         actions={
           <Button variant="outline" size="sm" onClick={refresh} data-testid="admin-refresh">
             <RefreshCw size={14} /> Обновить
@@ -75,9 +75,9 @@ export function AdminUsersPage() {
 
       <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:max-w-2xl">
         <StatCard
-          label="Ожидают одобрения"
+          label="Без подтверждения"
           value={pending}
-          hint={pending > 0 ? 'Новые заявки на доступ' : 'Новых заявок нет'}
+          hint="Учётные записи до перехода на вход по коду"
           icon={<Clock3 />}
           testId="admin-pending-count"
         />
@@ -126,8 +126,8 @@ export function AdminUsersPage() {
         <Card>
           <EmptyState
             testId="admin-empty"
-            title={filter === 'pending' ? 'Новых заявок нет' : 'Пользователей нет'}
-            description={filter === 'pending' ? 'Когда кто-то зарегистрируется, заявка появится здесь.' : 'В выбранном списке пока пусто.'}
+            title="Пользователей нет"
+            description="В выбранном списке пока пусто."
           />
         </Card>
       )}
@@ -136,7 +136,7 @@ export function AdminUsersPage() {
         {items.map((item, index) => {
           const status = item.approval_status || 'approved';
           const isAdminUser = item.role === 'admin';
-          const name = item.username || item.email;
+          const name = item.username || item.email || 'Telegram';
           const busy = decide.isPending && decide.variables?.id === item.id;
           return (
             <Card
@@ -158,21 +158,21 @@ export function AdminUsersPage() {
                       <Badge tone={statusTone(status)} data-testid="admin-user-status">{statusLabelFor(item)}</Badge>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
-                      <span className="break-all">{item.email}</span>
+                      <span className="break-all">{item.email || 'Вход через Telegram'}</span>
                       <span>Регистрация: {formatDate(item.created_at)}</span>
                     </div>
                   </div>
                 </div>
                 {!isAdminUser && (
                   <div className="flex flex-wrap items-center gap-2 pl-14 sm:pl-0">
-                    {status !== 'approved' && (
+                    {status === 'rejected' && (
                       <Button
                         size="sm"
                         disabled={busy}
                         data-testid={`admin-approve-${item.id}`}
                         onClick={() => { setNotice(null); decide.mutate({ id: item.id, action: 'approve' }); }}
                       >
-                        <UserCheck size={14} /> {status === 'rejected' ? 'Одобрить снова' : 'Одобрить'}
+                        <UserCheck size={14} /> Восстановить доступ
                       </Button>
                     )}
                     {status !== 'rejected' && (
@@ -183,7 +183,7 @@ export function AdminUsersPage() {
                         data-testid={`admin-reject-${item.id}`}
                         onClick={() => { setNotice(null); decide.mutate({ id: item.id, action: 'reject' }); }}
                       >
-                        <UserX size={14} /> Отклонить
+                        <UserX size={14} /> Заблокировать
                       </Button>
                     )}
                   </div>

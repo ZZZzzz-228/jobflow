@@ -44,6 +44,11 @@ export function MonitoringPage() {
     onError: (e) => setNotice((e as Error).message),
   });
 
+  const retry = useMutation({
+    mutationFn: api.parser.retry,
+    onSuccess: result => { setNotice('Возвращено в очередь ' + result.retried); void status.refetch(); },
+    onError: e => setNotice(e.message),
+  });
   const data = status.data;
   const collector = data?.collector;
 
@@ -93,7 +98,10 @@ export function MonitoringPage() {
                 <Detail label="Старт" value={formatDate(collector.started_at)} />
                 <Detail label="Heartbeat" value={formatRelative(collector.last_heartbeat_at)} />
                 <Detail label="Активные источники" value={formatNumber(collector.active_sources)} />
-                <Detail label="Очередь collector" value={formatNumber(collector.queue_size)} />
+                <Detail label="Ожидают обработки" value={data.queue.pending == null ? '—' : formatNumber(data.queue.pending)} />
+                <Detail label="Ожидание старейшего сообщения" value={data.queue.lag_seconds == null ? '—' : data.queue.lag_seconds + ' с'} />
+                <Detail label="Не обработаны после пяти попыток" value={data.queue.failed == null ? '—' : formatNumber(data.queue.failed)} />
+                {!!data.queue.failed && <Button disabled={retry.isPending} onClick={() => retry.mutate()}>Повторить обработку</Button>}
                 <Detail label="FloodWait до" value={collector.flood_wait_until ? formatDate(collector.flood_wait_until) : '—'} />
                 <Detail label="Последнее переподключение" value={formatDate(collector.last_reconnect_at)} />
               </dl>

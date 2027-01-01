@@ -19,6 +19,8 @@ def _configure_sqlite(engine: AsyncEngine) -> None:
 
     @event.listens_for(engine.sync_engine, "connect")
     def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
+        # SQLite's built-in lower() only handles ASCII.
+        dbapi_connection.create_function("lower", 1, lambda s: s.lower() if s is not None else None, deterministic=True)
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         try:

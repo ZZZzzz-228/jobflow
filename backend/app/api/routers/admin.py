@@ -80,6 +80,8 @@ async def approve_user(
 ) -> UserOut:
     target = await _get_user(session, user_id)
     _ensure_manageable(admin, target)
+    if target.approval_status == "pending":
+        raise HTTPException(409, "Пользователь должен подтвердить электронную почту.")
     target.approval_status = "approved"
     target.is_active = True
     await session.commit()

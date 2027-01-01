@@ -28,6 +28,7 @@ from app.core.time import parse_iso_datetime, to_timezone, utcnow
 from app.db.models import (
     CollectorState,
     Favorite,
+    HiddenJob,
     Job,
     JobSource,
     Keyword,
@@ -55,6 +56,7 @@ REQUIRED_TABLES = {
     "keyword_groups",
     "search_queries",
     "favorites",
+    "hidden_jobs",
     "parser_logs",
     "collector_state",
     "user_settings",
@@ -144,7 +146,7 @@ async def test_schema_contains_all_required_tables(db_session: AsyncSession) -> 
     # Every model imported here is mapped to a real table
     for model in (
         User, UserSettings, Source, SourceCandidate, TelegramMessage, Job, JobSource, Keyword, KeywordGroup,
-        SearchQuery, Favorite, ParserLog, CollectorState, TelegramCredential, TelegramAuthFlow,
+        SearchQuery, Favorite, HiddenJob, ParserLog, CollectorState, TelegramCredential, TelegramAuthFlow,
     ):
         assert model.__tablename__ in names
 

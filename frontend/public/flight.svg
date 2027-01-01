@@ -1,0 +1,22 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 600" preserveAspectRatio="none">
+  <defs>
+    <pattern id="windows" width="22" height="30" patternUnits="userSpaceOnUse">
+      <path fill="#f7e9d6" d="M5 5h7v14H5z"/>
+    </pattern>
+    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <path stroke="#232528" stroke-width="2" d="M0 0v5"/>
+    </pattern>
+  </defs>
+  <circle cx="492" cy="304" r="188" fill="#ea502a"/>
+  <path d="M-50 415C245 376 325 147 188 203S161 494 449 250" fill="none" stroke="#232528" stroke-width="3" stroke-dasharray="11 10"/>
+  <g stroke="#232528" stroke-width="3" stroke-linejoin="round">
+    <path fill="#232528" d="M350 204 648 63 530 331 468 247 425 297 422 230Z"/>
+    <path fill="#fffaf0" d="M335 192 640 52 520 320 459 237 415 286 413 219Z"/>
+    <path fill="url(#hatch)" d="M413 219 640 52 459 237 415 286Z"/>
+    <path fill="#232528" d="m415 286 44-49 19 26Z"/>
+  </g>
+  <path fill="url(#hatch)" d="M0 444h55v-86h70v120h100v-84h44v-14h63v100h56V369h56v97h82v-66h66v85h110v115H0Z"/>
+  <path fill="#232528" d="M0 600V470h92v-18h22v18h40v67h56v-51h89v-62h95v105h46v-58h81v26h43V378h25v-24h24v-48h4v48h28v24h55v222Z"/>
+  <path fill="url(#windows)" d="M0 484h80v116H0zm222 28h51v88h-51zm88-64h63v94h-63zm133 29h68v44h-68zm129-89h68v183h-68z"/>
+  <path fill="#ea502a" d="M27 515h7v14h-7zm308-30h7v14h-7zm264-60h7v14h-7z"/>
+</svg>

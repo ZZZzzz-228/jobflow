@@ -87,6 +87,9 @@ class TelegramGateway(ABC):
     ) -> AsyncIterator[Any]:
         """Iterate messages for a chat in ascending order."""
 
+    async def qr_login(self) -> Any:
+        raise NotImplementedError
+
     @abstractmethod
     async def send_code_request(self, phone: str) -> str:
         """Ask Telegram to send a login code and return its phone_code_hash."""
@@ -182,7 +185,8 @@ class TelethonGateway(TelegramGateway):
         self.session_path.parent.mkdir(parents=True, exist_ok=True)
         client: Any | None = None
         try:
-            client = TelegramClient(str(self.session_path), self._api_id, self._api_hash)
+            # Await the durable insert before dispatching the next live event.
+            client = TelegramClient(str(self.session_path), self._api_id, self._api_hash, sequential_updates=True)
             await client.connect()
             self._client = client
             self._register_handlers_on_client()
@@ -294,6 +298,12 @@ class TelethonGateway(TelegramGateway):
             return await client.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash)
         except asyncio.CancelledError:
             raise
+        except Exception as exc:
+            raise self._translate_exception(exc) from exc
+
+    async def qr_login(self) -> Any:
+        try:
+            return await self._require_client().qr_login()
         except Exception as exc:
             raise self._translate_exception(exc) from exc
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 import re
 import uuid
@@ -11,7 +12,9 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+import qrcode
+from qrcode.image.svg import SvgPathFillImage
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -208,6 +211,103 @@ class TelegramAuthService:
             except Exception:
                 pass
 
+    def app_keys(self, credential: TelegramCredential | None) -> tuple[int, str] | None:
+        settings = self._get_settings()
+        if settings.telegram_api_id and settings.telegram_api_hash:
+            return settings.telegram_api_id, settings.telegram_api_hash
+        if credential and credential.api_id and credential.api_hash_encrypted:
+            try:
+                return credential.api_id, decrypt_secret(credential.api_hash_encrypted)
+            except ValueError:
+                return None
+        return None
+
+    async def _prepare_login(self, session: AsyncSession, user: User, api_id=None, api_hash=None):
+        credential = await self._get_credential(session)
+        if credential and credential.is_authorized:
+            raise TelegramAuthError("Сначала отключите текущий аккаунт.", stage="failed")
+        if api_id is None and api_hash is None:
+            keys = self.app_keys(credential)
+            if not keys:
+                raise TelegramAuthError("Сначала настройте приложение Telegram на сервере.", stage="failed")
+            api_id, api_hash = keys
+        api_id = _validate_api_id(api_id)
+        api_hash = _validate_api_hash(api_hash)
+        await session.execute(update(TelegramAuthFlow).where(
+            TelegramAuthFlow.stage.in_(["qr_requested", "password_requested", "code_requested"])
+        ).values(stage="expired", phone_code_hash_encrypted=None))
+        if credential is None:
+            credential = TelegramCredential(id=1, session_name=DEFAULT_SESSION_NAME)
+            session.add(credential)
+        credential.user_id = user.id
+        credential.api_id = api_id
+        credential.api_hash_encrypted = encrypt_secret(api_hash)
+        return credential, api_id, api_hash
+
+    async def start_qr(self, session: AsyncSession, user: User, factory, tasks: set) -> dict[str, str]:
+        credential, api_id, api_hash = await self._prepare_login(session, user)
+        credential.phone = None
+        settings = self._get_settings()
+        settings.ensure_directories()
+        flow_id = str(uuid.uuid4())
+        path = Path(settings.telegram_session_dir) / f"auth_{flow_id}.session"
+        gateway = self._gateway_factory(api_id, api_hash, path)
+        try:
+            async with asyncio.timeout(25):
+                await gateway.connect()
+                qr = await gateway.qr_login()
+            image = qrcode.make(qr.url, image_factory=SvgPathFillImage).to_string()
+            flow = TelegramAuthFlow(user_id=user.id, flow_id=flow_id, session_file=str(path),
+                                    stage="qr_requested", expires_at=qr.expires)
+            session.add(flow)
+            await session.commit()
+        except (Exception, asyncio.CancelledError) as exc:
+            await self._close_gateway(gateway)
+            _unlink_quietly(path)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            message, _, _ = _classify_error(exc, "Не удалось получить QR-код. Проверьте подключение к Telegram.")
+            raise TelegramAuthError(message, stage="failed") from None
+        task = asyncio.create_task(self._wait_qr(factory, flow_id, gateway, qr, path))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return {"flow_id": flow_id, "image": "data:image/svg+xml;base64," + base64.b64encode(image).decode()}
+
+    async def _wait_qr(self, factory, flow_id, gateway, qr, path):
+        keep_file = False
+        try:
+            try:
+                async with asyncio.timeout(65):
+                    me = await qr.wait()
+                stage = "completed"
+            except TimeoutError:
+                stage = "expired"
+            except Exception as exc:
+                stage = "password_requested" if _is_password_needed(exc) else "failed"
+            finally:
+                await self._close_gateway(gateway)
+            async with factory() as session:
+                flow = await session.scalar(select(TelegramAuthFlow).where(
+                    TelegramAuthFlow.flow_id == flow_id).with_for_update())
+                credential = await self._get_credential(session)
+                if not flow or flow.stage != "qr_requested" or not credential or credential.is_authorized:
+                    return
+                if stage == "completed":
+                    user_id, username = _extract_user_fields(me)
+                    await self._complete_flow(session, flow, credential, self._get_settings(), path,
+                                              user_id=user_id, username=username)
+                    return
+                flow.stage = stage
+                if stage == "password_requested":
+                    flow.expires_at = utcnow() + AUTH_FLOW_TTL
+                await session.commit()
+                keep_file = stage == "password_requested"
+        except Exception as exc:
+            logger.warning("Telegram QR login failed: %s", type(exc).__name__)
+        finally:
+            if not keep_file:
+                _unlink_quietly(path)
+
     async def send_code(
         self,
         session: AsyncSession,
@@ -218,19 +318,10 @@ class TelegramAuthService:
     ) -> AuthStep:
         """Store encrypted credentials, request a Telegram code and create a flow."""
         settings = self._get_settings()
-        api_id_value = _validate_api_id(api_id)
-        api_hash_value = _validate_api_hash(api_hash)
         normalized_phone = normalize_phone(phone)
         masked = mask_phone(normalized_phone) or "***"
         settings.ensure_directories()
-
-        credential = await self._get_credential(session)
-        if credential is None:
-            credential = TelegramCredential(id=1, user_id=user.id, session_name=DEFAULT_SESSION_NAME)
-            session.add(credential)
-        credential.user_id = user.id
-        credential.api_id = api_id_value
-        credential.api_hash_encrypted = encrypt_secret(api_hash_value)
+        credential, api_id_value, api_hash_value = await self._prepare_login(session, user, api_id, api_hash)
         credential.phone = normalized_phone
         if not credential.session_name:
             credential.session_name = DEFAULT_SESSION_NAME
@@ -577,6 +668,9 @@ class TelegramAuthService:
         flow.phone_code_hash_encrypted = None
 
         state = await ensure_collector_state(session)
+        if state.status == "auth_required":
+            state.status = "stopped"
+        state.stop_requested_at = None
         state.auth_state = "authorized"
         state.auth_phone = flow.phone_masked
         state.telegram_phone_masked = flow.phone_masked
@@ -628,9 +722,13 @@ class TelegramAuthService:
         is_authorized = bool(credential is not None and credential.is_authorized)
         auth_state = state.auth_state or ("authorized" if is_authorized else "unauthorized")
         return {
+            "app_configured": bool(self.app_keys(credential)),
+            "auto_collect": self._get_settings().collector_enabled,
+            "paused": bool(state.stop_requested_at),
             "is_authorized": is_authorized,
             "auth_state": auth_state,
-            "phone_masked": phone_masked,
+            "phone_masked": phone_masked if is_authorized else None,
+            "authorized_at": credential.authorized_at if credential else None,
             "telegram_username": credential.telegram_username if credential else None,
             "telegram_user_id": credential.telegram_user_id if credential else None,
             "collector_status": state.status,
@@ -643,15 +741,31 @@ class TelegramAuthService:
         settings = self._get_settings()
         credential = await self._get_credential(session)
         state = await ensure_collector_state(session)
+        if state.instance_id and state.status in {"starting", "running", "reconnecting", "stopping"}:
+            state.stop_requested_at = utcnow()
+            state.status = "stopping"
+            await session.commit()
+            for _ in range(30):
+                await asyncio.sleep(0.2)
+                await session.refresh(state)
+                if not state.instance_id:
+                    break
         if credential is not None:
             final_path = session_file_for(credential.session_name or DEFAULT_SESSION_NAME, settings)
-            _unlink_quietly(final_path)
+            try:
+                final_path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise TelegramAuthError("Сбор ещё останавливается. Повторите отключение.", stage="failed") from exc
             for suffix in ("-journal", "-wal", "-shm"):
                 _unlink_quietly(Path(f"{final_path}{suffix}"))
             credential.is_authorized = False
             credential.authorized_at = None
             credential.telegram_user_id = None
             credential.telegram_username = None
+        state.stop_requested_at = utcnow()
+        state.auth_phone = state.telegram_phone_masked = None
+        if credential:
+            credential.phone = None
         state.auth_state = "unauthorized"
         state.auth_error = None
         state.telegram_user_id = None

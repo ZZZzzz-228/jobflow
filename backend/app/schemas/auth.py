@@ -48,7 +48,8 @@ class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    email: str
+    email: str | None
+    provider: str | None = None
     username: str
     role: str
     approval_status: str = "approved"
@@ -58,9 +59,22 @@ class UserOut(BaseModel):
 
 
 class RegisterOut(BaseModel):
-    detail: str
-    approval_status: str
-    user: UserOut
+    challenge_id: str
+    expires_in: int
+    resend_after: int
+
+
+class ChallengeIn(BaseModel):
+    challenge_id: str = Field(min_length=32, max_length=64)
+
+
+class VerifyEmailIn(ChallengeIn):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class OidcIn(BaseModel):
+    code: str = Field(min_length=1, max_length=4096)
+    state: str = Field(min_length=32, max_length=128, pattern=r"^[a-zA-Z0-9_-]+$")
 
 
 class AdminUserListOut(BaseModel):

@@ -1,0 +1,162 @@
+.login-page {
+  --control-height: clamp(3.75rem, 4.1vw, 4.5rem);
+  color-scheme: dark;
+  color: #fafafa;
+  min-height: 100vh;
+  min-height: 100svh;
+  display: grid;
+  /* Keep the panel centered while reserving space for the mug on short screens. */
+  grid-template-rows: minmax(6rem, 1fr) auto minmax(1.5rem, 1fr);
+  place-items: center;
+  position: relative;
+}
+
+.login-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: pan-y;
+  user-select: none;
+  outline-offset: -4px;
+  outline-color: white;
+}
+
+.login-panel {
+  grid-row: 2;
+  position: relative;
+  z-index: 1;
+  text-align: center;
+  width: clamp(22rem, 25vw, 28rem);
+  max-width: calc(100vw - 2.5rem);
+}
+
+.login-panel h1 {
+  font: 400 clamp(2.25rem, 2.6vw, 3rem)/1.15 Georgia, 'Times New Roman', serif;
+  letter-spacing: -.04em;
+}
+
+.login-subtitle, .login-toggle, .login-form p {
+  font-size: .875rem;
+  color: #b4b4bb;
+}
+
+.login-subtitle {
+  margin-top: .5rem;
+  text-wrap: balance;
+}
+
+.login-form {
+  display: grid;
+  gap: clamp(.875rem, 1vw, 1.125rem);
+  margin-top: clamp(2rem, 4.5vh, 3.5rem);
+  text-align: left;
+}
+
+.login-field { position: relative; }
+
+.login-field input, .login-form .login-submit {
+  width: 100%;
+  height: var(--control-height);
+  border-radius: 999px;
+  font-size: 1rem;
+}
+
+.login-field input {
+  color: white;
+  background: #202022;
+  border-color: #66666c;
+  padding: 1rem 1.5rem 0;
+  transition: border-color 150ms, background-color 150ms;
+}
+
+.login-field input:hover { border-color: #87878b; }
+.login-field input:focus { border-color: white; }
+.login-field input:-webkit-autofill {
+  -webkit-text-fill-color: white;
+  box-shadow: inset 0 0 0 100px #28282c;
+}
+
+.login-field label {
+  position: absolute;
+  left: 1.5rem;
+  top: 50%;
+  transform: translateY(-50%);
+  transform-origin: left;
+  color: #bebec4;
+  font-size: 1rem;
+  line-height: 1.2;
+  pointer-events: none;
+  transition: transform 150ms;
+}
+
+.login-field input:is(:focus, :not(:placeholder-shown)) + label {
+  transform: translateY(calc(-50% - .75rem)) scale(.76);
+}
+
+.login-field #login-password { padding-right: 4rem; }
+
+.login-reveal {
+  position: absolute;
+  right: .625rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: #b4b4bb;
+}
+
+.login-reveal:hover { color: white; background: #ffffff0c; }
+.login-form .login-submit { background: #fafafa; color: #101012; }
+.login-form .login-submit:enabled:hover { background: #ebebed; }
+.login-form .login-submit:enabled:active { background: #dedee2; }
+.login-page :is(input, button):focus-visible { outline: 2px solid white; outline-offset: 3px; }
+.login-form p { margin: -.5rem 1.5rem 0; }
+.login-form [role="alert"] { color: #ffb9b3; text-align: center; }
+.login-subtitle strong { color: white; overflow-wrap: anywhere; }
+.login-providers { display: flex; gap: .75rem; margin-top: 1.5rem; }
+.login-providers button {
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  align-items: center;
+  gap: .5rem;
+  border-radius: 999px;
+  border: 1px solid #5c5c62;
+  background: #202022;
+  min-height: 3.25rem;
+  font-weight: 500;
+}
+.login-providers button:enabled:hover { background: #313136; border-color: #98989d; }
+.login-providers svg { width: 21px; height: 21px; }
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin: 1.125rem 0;
+  color: #aaaab2;
+  font-size: .8125rem;
+}
+.login-divider::before, .login-divider::after { content: ""; flex: 1; height: 1px; background: #414147; }
+.login-divider + .login-form { margin-top: 0; }
+.login-field #email-code { letter-spacing: .32em; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.login-resend { font-size: .875rem; min-height: 2rem; text-decoration: underline; text-underline-offset: 3px; }
+.login-resend:disabled { text-decoration: none; color: #b4b4bb; }
+.login-toggle { margin-top: .5rem; min-height: 44px; }
+.login-toggle span { color: #ebebed; text-decoration: underline; text-underline-offset: 3px; }
+.login-toggle:hover span { color: white; }
+
+@media (max-width: 760px) {
+  .login-panel { width: 25rem; }
+}
+
+@media (max-width: 380px) {
+  .login-field label[for="login-username"] { font-size: .8125rem; }
+}
+
+@media (max-width: 760px) and (max-height: 700px) {
+  .login-form { margin-top: 1.25rem; }
+}

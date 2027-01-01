@@ -248,7 +248,7 @@ async def test_deduplicator_exact_and_similar_merge(session_factory: async_sessi
         assert first.created is True
         second = await dedup.upsert(session, user.id, extract_job(msg_b, source_b), msg_b, source_b)
         assert second.job_id == first.job_id and second.merged is True
-        assert session.get(Job, first.job_id) is not None
+        assert await session.get(Job, first.job_id) is not None
         await session.commit()
         job = await session.get(Job, first.job_id)
         assert job.duplicates_count == 1 and job.is_duplicate is True
@@ -372,7 +372,9 @@ async def test_pipeline_bad_message_records_error(session_factory: async_session
         assert outcome.matched is False and outcome.reason == "error:RuntimeError"
         session.expire_all()
         fresh = await session.get(TelegramMessage, message_id)
-        assert fresh.is_processed is True and fresh.error and "RuntimeError" in fresh.error
+        assert fresh.is_processed is False and fresh.error and "RuntimeError" in fresh.error
+        assert fresh.attempts == 1 and fresh.retry_at is not None and fresh.processed_at is None
+        assert (await processor.process(session, fresh)).reason == "retry_pending"
         logs = (await session.execute(select(ParserLog).where(ParserLog.level == "error"))).scalars().all()
         assert logs
 

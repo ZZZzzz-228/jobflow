@@ -113,6 +113,24 @@ class JobSource(TimestampMixin, Base):
     job: Mapped[Job] = relationship("Job", back_populates="publications", foreign_keys=[job_id])
 
 
+class JobActivity(Base):
+    __tablename__ = "job_activity"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+    opened_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    applied_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class HiddenJob(Base):
+    """A viewer's choice to hide a shared job without changing the job itself."""
+
+    __tablename__ = "hidden_jobs"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+
+
 class Favorite(TimestampMixin, Base):
     __tablename__ = "favorites"
     __table_args__ = (UniqueConstraint("user_id", "job_id", name="uq_favorites_user_id_job_id"),)

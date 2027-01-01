@@ -77,20 +77,22 @@ export function AnalyticsPage() {
             </Card>
 
             <Card>
-              <CardHeader title="Активность источников" description="Последние сообщения и количество вакансий" />
+              <CardHeader title="Рейтинг источников" description="Доля вакансий без повторов среди обработанных сообщений за всё время. Реклама и повторы учитываются с момента обновления." />
               <div className="overflow-x-auto">
                 <table data-testid="analytics-sources" className="w-full text-left text-xs">
                   <thead className="border-b border-line text-muted">
-                    <tr><th className="px-4 py-2">Источник</th><th className="px-2 py-2">Статус</th><th className="px-2 py-2 text-right">Сообщения</th><th className="px-2 py-2 text-right">Вакансии</th><th className="px-2 py-2">Последнее</th></tr>
+                    <tr><th className="px-4 py-2">Источник</th><th className="px-2 py-2">Статус</th><th className="px-2 py-2 text-right">Сообщения</th><th className="px-2 py-2 text-right">Вакансии</th><th>Полезные</th><th>Реклама</th><th>Повторы</th><th className="px-2 py-2">Последнее</th></tr>
                   </thead>
                   <tbody className="divide-y divide-line">
-                    {stats.data.source_activity.length === 0 && <tr><td colSpan={5}><EmptyState title="Источников нет" /></td></tr>}
+                    {stats.data.source_activity.length === 0 && <tr><td colSpan={8}><EmptyState title="Источников нет" /></td></tr>}
                     {stats.data.source_activity.map((s) => (
                       <tr key={s.source_id}>
                         <td className="px-4 py-2"><div className="font-medium text-ink">{s.title || '@' + s.username}</div><div className="text-faint">@{s.username}</div></td>
                         <td className="px-2 py-2"><Badge tone={toneForStatus(s.status)}>{statusLabel(s.status)}</Badge></td>
                         <td className="tnum px-2 py-2 text-right">{formatNumber(s.messages_total)}</td>
                         <td className="tnum px-2 py-2 text-right">{formatNumber(s.jobs_total)}</td>
+                        <td className="px-2 font-semibold text-ok">{s.quality == null ? '—' : s.quality + '%'}</td>
+                        {[s.ad_count, s.repeat_count].map((n,i) => <td className="px-2" key={i}>{s.messages_total && n != null ? Math.round(100*n/s.messages_total) + '%' : '—'}</td>)}
                         <td className="px-2 py-2 text-muted">{formatDate(s.last_message_at)}</td>
                       </tr>
                     ))}

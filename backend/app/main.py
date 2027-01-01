@@ -22,6 +22,7 @@ from app.core.logging import configure_logging, get_logger
 from app.core.security import hash_password
 from app.db.models import User, UserSettings
 from app.db.session import get_session_factory
+from app.services.autocollect import supervise_collector
 from app.services.ws_manager import redis_event_listener
 
 logger = get_logger(__name__)
@@ -69,6 +70,9 @@ def create_app() -> FastAPI:
             logger.error("Could not ensure admin user: %s", exc)
         if settings.redis_enabled:
             listener_task = asyncio.create_task(redis_event_listener(stop_event), name="redis-event-listener")
+        collector_task = None
+        if settings.collector_enabled and not settings.is_test:
+            collector_task = asyncio.create_task(supervise_collector(), name="auto-collector")
         app.state.listener_stop = stop_event
         app.state.listener_task = listener_task
         logger.info("%s %s started (env=%s)", settings.app_name, __version__, settings.app_env)
@@ -76,6 +80,12 @@ def create_app() -> FastAPI:
             yield
         finally:
             stop_event.set()
+            tasks = list(app.state.qr_tasks)
+            if collector_task:
+                tasks.append(collector_task)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             if listener_task is not None:
                 listener_task.cancel()
                 with suppress(asyncio.CancelledError, Exception):
@@ -90,6 +100,7 @@ def create_app() -> FastAPI:
         redoc_url="/api/redoc",
         openapi_url="/api/openapi.json",
     )
+    app.state.qr_tasks = set()
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -101,7 +112,7 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def rate_limit_middleware(request: Request, call_next):
         path = request.url.path
-        if request.method != "OPTIONS" and path.startswith("/api") and path != "/api/health":
+        if request.method != "OPTIONS" and path.startswith("/api") and path not in {"/api/health", "/api/auth/providers"}:
             limiter = auth_limiter if path.startswith("/api/auth") or path.startswith("/api/telegram") else api_limiter
             key = request.client.host if request.client else "unknown"
             forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()

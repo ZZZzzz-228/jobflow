@@ -44,7 +44,7 @@ describe('JobsPage', () => {
     renderPage(<JobsPage />);
     await screen.findByTestId('jobs-table');
 
-    await user.click(screen.getByTestId('jobs-next-page'));
+    await user.click(await screen.findByTestId('jobs-next-page'));
     await waitFor(() => expect(calls.some((c) => c.url.includes('page=2'))).toBe(true));
 
     await user.type(screen.getByTestId('jobs-search'), 'fastapi');
@@ -56,8 +56,10 @@ describe('JobsPage', () => {
     await user.click(screen.getByTestId('jobs-filter-only-new'));
     await user.click(screen.getByTestId('jobs-filter-favorites'));
 
+    await user.click(screen.getByText('По дате', { selector: 'summary' }));
     await user.click(screen.getByTestId('sort-salary_axis_usd'));
     await waitFor(() => expect(calls.some((c) => c.url.includes('sort=salary_axis_usd') && c.url.includes('order=desc'))).toBe(true));
+    await user.click(screen.getByText('По зарплате', { selector: 'summary' }));
     await user.click(screen.getByTestId('sort-salary_axis_usd'));
     await waitFor(() => expect(calls.some((c) => c.url.includes('sort=salary_axis_usd') && c.url.includes('order=asc'))).toBe(true));
 
@@ -70,10 +72,109 @@ describe('JobsPage', () => {
     expect(last).toContain('sort=salary_axis_usd');
   });
 
-  it('supports row selection, bulk delete and favorites', async () => {
+  it('links to an employer, falls back to the post and handles a missing contact', async () => {
+    const user = userEvent.setup();
+    const jobs = [
+      sampleJob(),
+      sampleJob({ id: 2, contact: null, telegram_username: 'pythonjobs' }),
+      sampleJob({ id: 3, contact: null, telegram_username: null, original_url: null }),
+    ];
+    installFetchMock(url => {
+      if (url.endsWith('/api/jobs/1')) return { body: jobs[0] };
+      if (url.includes('/api/jobs?')) return { body: makePage(jobs) };
+      return { body: { items: [], total: 0 } };
+    });
+    renderPage(<JobsPage />);
+    const [direct, fallback, noContact] = await screen.findAllByTestId('job-row');
+    expect(within(direct).getByRole('link', { name: 'Откликнуться' })).toHaveAttribute('href', 'https://t.me/hr_python');
+    expect(within(fallback).getByTestId('job-apply')).toHaveAttribute('href', 'https://t.me/pythonjobs/42');
+    expect(within(noContact).queryByTestId('job-apply')).toBeNull();
+    expect(within(noContact).getByText('Контакты не указаны')).toBeInTheDocument();
+    expect(screen.queryByText('Подробнее')).toBeNull();
+    await user.click(within(direct).getByTestId('job-salary'));
+    const modal = await screen.findByTestId('job-detail-modal');
+    expect(await within(modal).findByTestId('job-apply')).toHaveAttribute('href', 'https://t.me/hr_python');
+  });
+
+  it('keeps reply actions separate from opening the card and filters history', async () => {
+    const user = userEvent.setup();
+    let opened = false;
+    let applied = false;
+    const { calls } = installFetchMock((url, init) => {
+      if (url.includes('/activity/') && init.method === 'POST') {
+        if (url.endsWith('opened')) opened = true;
+        else applied = url.endsWith('applied');
+        return { body: {} };
+      }
+      if (url.includes('/api/jobs?')) return { body: makePage([sampleJob({
+        opened_at: opened ? '2026-12-20T12:00:00Z' : null,
+        applied_at: applied ? '2026-12-20T13:00:00Z' : null,
+      })]) };
+      return { body: { items: [], total: 0 } };
+    });
+    renderPage(<JobsPage />);
+    const reply = await screen.findByTestId('job-apply');
+    reply.addEventListener('click', event => event.preventDefault());
+    await user.click(reply);
+    await user.click(await screen.findByRole('button', { name: 'Отметить отклик' }));
+    await user.click(await screen.findByRole('button', { name: 'Убрать отметку об отклике' }));
+    expect(screen.queryByTestId('job-detail-modal')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Отклики' }));
+    await user.click(screen.getByRole('button', { name: 'Только переходы' }));
+    await waitFor(() => expect(calls.some(c => c.url.includes('responses=opened'))).toBe(true));
+    expect(calls.filter(c => c.url.includes('/activity/')).map(c => c.url.split('/').pop())).toEqual(['opened','applied','undo']);
+  });
+
+  it('lets a regular user hide, undo and restore a job without deleting it', async () => {
+    const user = userEvent.setup();
+    let hidden = false;
+    const { calls } = installFetchMock((url, init) => {
+      if (url.endsWith('/api/jobs/1/hidden')) {
+        hidden = init.method === 'POST';
+        return { body: { hidden } };
+      }
+      if (url.includes('/api/jobs?')) {
+        return { body: makePage(hidden === url.includes('only_hidden=true') ? [sampleJob()] : []) };
+      }
+      return { body: { items: [], total: 0 } };
+    });
+    renderPage(<JobsPage />, { auth: { role: 'user' } });
+    await user.click(await screen.findByRole('button', { name: 'Скрыть вакансию' }));
+    await screen.findByTestId('jobs-empty');
+    await user.click(screen.getByRole('button', { name: 'Вернуть' }));
+    await user.click(await screen.findByRole('button', { name: 'Скрыть вакансию' }));
+    await screen.findByTestId('jobs-empty');
+    await user.click(screen.getByTestId('jobs-filter-hidden'));
+    expect(screen.getByTestId('jobs-filter-hidden')).toBeChecked();
+    await user.click(await screen.findByRole('button', { name: 'Вернуть в ленту' }));
+    await screen.findByTestId('jobs-empty');
+    await user.click(screen.getByRole('button', { name: 'Все вакансии' }));
+    expect(await screen.findByTestId('job-row')).toHaveTextContent('Python Developer');
+    expect(calls.filter(c => c.url.endsWith('/api/jobs/1/hidden')).map(c => c.method)).toEqual(['POST', 'DELETE', 'POST', 'DELETE']);
+    expect(calls.some(c => c.method === 'DELETE' && c.url.endsWith('/api/jobs/1'))).toBe(false);
+  });
+
+  it('keeps status and new-only consistent and clears pending searches', async () => {
+    const user = userEvent.setup();
+    installFetchMock(() => ({ body: makePage([]) }));
+    renderPage(<JobsPage />);
+    const status = screen.getByTestId('jobs-filter-status');
+    const onlyNew = screen.getByTestId('jobs-filter-only-new');
+    await user.selectOptions(status, 'archived');
+    await user.click(onlyNew);
+    expect(status).toHaveValue('');
+    await user.selectOptions(status, 'viewed');
+    expect(onlyNew).not.toBeChecked();
+    await user.type(screen.getByTestId('jobs-search'), 'python');
+    await user.click(screen.getByTestId('jobs-reset-filters'));
+    expect(status).toHaveValue('');
+    expect(screen.getByTestId('jobs-search')).toHaveValue('');
+    expect(screen.queryByTestId('jobs-reset-filters')).toBeNull();
+  });
+
+  it('keeps favorites without bulk selection, export, notification or remote shortcuts', async () => {
     const user = userEvent.setup();
     const { calls } = installFetchMock((url, init) => {
-      if (url.includes('/api/jobs/bulk-delete')) return { body: { deleted: 2, ids: [1, 2] } };
       if (url.includes('/api/jobs/1/favorite') && init.method === 'POST') return { body: sampleJob({ id: 1, is_favorite: true }) };
       if (url.includes('/api/jobs')) return { body: makePage([sampleJob({ id: 1 }), sampleJob({ id: 2, title: 'Backend Engineer' })]) };
       if (url.includes('/api/sources')) return { body: { items: [], total: 0 } };
@@ -84,18 +185,17 @@ describe('JobsPage', () => {
     await screen.findAllByTestId('job-row');
 
     await user.click(screen.getAllByTestId('job-favorite')[0]);
+    expect(screen.queryByTestId('job-detail-modal')).toBeNull();
     await waitFor(() => expect(calls.some((c) => c.url.includes('/api/jobs/1/favorite') && c.method === 'POST')).toBe(true));
 
-    await user.click(screen.getByTestId('jobs-select-all'));
-    expect(screen.getByTestId('jobs-bulk-delete')).toBeEnabled();
-    await user.click(screen.getByTestId('jobs-bulk-delete'));
-    await user.click(await screen.findByRole('button', { name: 'Удалить' }));
-    await waitFor(() => {
-      const call = calls.find((c) => c.url.includes('/api/jobs/bulk-delete'));
-      expect(call?.method).toBe('POST');
-      expect(call?.body).toEqual({ ids: [1, 2] });
-    });
-    expect(await screen.findByText(/Удалено вакансий: 2/)).toBeInTheDocument();
+    expect(screen.queryByTestId('jobs-select-all')).toBeNull();
+    expect(screen.queryByTestId('job-select')).toBeNull();
+    expect(screen.queryByTestId('jobs-bulk-delete')).toBeNull();
+    expect(screen.queryByTestId('jobs-export')).toBeNull();
+    expect(screen.queryByRole('button', { name: /уведомления/i })).toBeNull();
+    const chips = screen.getByRole('group', { name: 'Быстрые фильтры' });
+    expect(within(chips).queryByText('Удалённая работа')).toBeNull();
+    expect(within(chips).queryByText('Для вас')).toBeNull();
   });
 
   it('shows empty state and server error', async () => {
@@ -209,7 +309,7 @@ describe('JobsPage', () => {
     expect(screen.queryByTestId('jobs-select-all')).toBeNull();
     expect(within(row).queryByTestId('job-select')).toBeNull();
 
-    await user.click(within(row).getByTestId('job-open-details'));
+    await user.click(row);
     const modal = await screen.findByTestId('job-detail-modal');
     expect(within(modal).getByText('Python Developer')).toBeInTheDocument();
     expect(within(modal).queryByTestId('job-detail-edit')).toBeNull();

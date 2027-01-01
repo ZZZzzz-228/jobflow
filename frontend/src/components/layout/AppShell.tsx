@@ -76,6 +76,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('jobagg:unauthorized', onUnauthorized);
   }, [navigate, queryClient]);
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileOpen(false);
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [mobileOpen]);
+
   const handleLogout = () => {
     logout();
     queryClient.clear();
@@ -96,7 +105,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               onClick={() => setMobileOpen(false)}
               className={({ isActive }) =>
                 `flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors ${
-                  isActive ? 'bg-accent/15 font-medium text-accent' : 'text-muted hover:bg-elevated hover:text-ink'
+                  isActive ? 'bg-accent/10 font-semibold text-accent' : 'text-muted hover:bg-elevated hover:text-ink'
                 }`
               }
             >
@@ -108,12 +117,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </nav>
   );
   return (
-    <>
-      <header className="border-b border-line bg-surface">
+    <div className="app-shell">
+      <header className="border-b border-line">
         <div className="mx-auto max-w-[1400px] px-4 md:px-8">
-          <div className="flex h-[72px] items-center gap-2">
-            <Button variant="ghost" size="sm" className="xl:hidden" aria-label="Открыть меню" data-testid="mobile-menu" onClick={() => setMobileOpen(true)}><Menu /></Button>
-            <NavLink to={isAdmin ? '/' : '/jobs'} className="mr-auto"><Brand /></NavLink>
+          <div className="flex h-16 items-center gap-2">
+            {isAdmin && <Button variant="ghost" size="sm" className="xl:hidden" aria-label="Открыть меню" data-testid="mobile-menu" onClick={() => setMobileOpen(true)}><Menu /></Button>}
+            {isAdmin ? <NavLink to="/" className="mr-auto"><Brand /></NavLink> : (
+              <NavLink to="/jobs" data-testid="nav-jobs" aria-label="JobFlow · Вакансии" className="mr-auto"><Brand /></NavLink>
+            )}
             {user && (isAdmin
               ? <NavLink to="/settings" className="hidden max-w-xs truncate text-sm font-medium hover:text-accent sm:block">{user.username || user.email}</NavLink>
               : <span className="hidden max-w-xs truncate text-sm font-medium text-muted sm:block">{user.username || user.email}</span>)}
@@ -122,7 +133,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Button>
             <Button variant="outline" size="sm" onClick={handleLogout} data-testid="logout-button" title="Выйти"><LogOut /><span className="hidden sm:inline">Выйти</span></Button>
           </div>
-          <div className="hidden pb-3 xl:block">{links}</div>
+          {isAdmin && <div className="hidden pb-3 xl:block">{links}</div>}
         </div>
       </header>
       {mobileOpen && <div className="overlay fixed inset-0 z-40 xl:hidden" role="dialog" aria-label="Меню" onClick={() => setMobileOpen(false)}>
@@ -132,13 +143,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </aside>
       </div>}
       <main key={pathname} className="mx-auto max-w-[1400px] px-4 py-6 md:px-8 md:py-8">{children}</main>
-    </>
+    </div>
   );
 }
 
 export function Brand() {
-  return <span className="flex items-center gap-2 text-2xl font-bold">
-    <img src="/icon-192.png" alt="" width={36} height={36} className="size-9 shrink-0 rounded-lg" />
+  return <span className="flex items-center gap-2 text-2xl font-bold tracking-[-0.045em]">
+    <img src="/coffee.png" alt="" width="44" height="44" className="dark:brightness-150" />
     JobFlow
   </span>;
 }

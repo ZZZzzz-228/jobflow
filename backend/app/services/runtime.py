@@ -66,6 +66,8 @@ async def enqueue_job(function_name: str, *args: Any, **kwargs: Any) -> bool:
 
         pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
         try:
+            if function_name == "run_collector":
+                kwargs["_job_id"] = "jobflow:collector"
             await pool.enqueue_job(function_name, *args, _queue_name=settings.redis_queue_name, **kwargs)
         finally:
             await pool.aclose()

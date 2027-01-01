@@ -159,7 +159,7 @@ export function KeywordsPage() {
                     {Boolean(testResult.excluded) && <Badge tone="danger">Есть исключение</Badge>}
                     <span className="text-muted">Релевантность: <b className="tnum text-ink">{Math.round((testResult.relevance_score ?? 0) * 100)}%</b></span>
                   </div>
-                  {testResult.used_fallback_no_rules && <div className="text-warn">Нет активных правил — сообщение проходит без фильтрации.</div>}
+                  {testResult.used_fallback_no_rules && <div className="text-warn">Нет активных правил. Используем базовые признаки вакансии.</div>}
                   <div><span className="text-faint">Совпавшие слова: </span>{testResult.matched_terms.length ? testResult.matched_terms.join(', ') : '—'}</div>
                   <div><span className="text-faint">Исключения: </span>{testResult.excluded_terms.length ? testResult.excluded_terms.join(', ') : '—'}</div>
                   {testResult.groups.length > 0 && (
@@ -183,7 +183,7 @@ export function KeywordsPage() {
               <li>Режим <b className="text-ink">OR</b> — достаточно одного положительного правила; <b className="text-ink">AND</b> — нужно совпадение всех правил группы.</li>
               <li>Исключения отбрасывают сообщение, даже если оно совпало по основным словам.</li>
               <li>Синонимы подключаются к правилу через запятую и учитываются вместе с ним.</li>
-              <li>Если отключить группу или все правила, сообщения проходят без фильтрации (fallback).</li>
+              <li>Без активных правил ищем признаки предложения работы. Резюме, рекламу и обсуждения исключаем.</li>
             </ul>
           </Card>
         </div>

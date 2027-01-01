@@ -26,7 +26,7 @@ from app.engines.parser.pipeline import MessageProcessor
 from app.engines.telegram.collector import Collector
 from app.engines.telegram.gateway import TelegramGateway
 from app.main import create_app
-from tests.conftest import TEST_PASSWORD, configure_test_env
+from tests.conftest import TEST_PASSWORD, configure_test_env, register_verified
 
 
 class FakeEntity:
@@ -159,12 +159,7 @@ async def register_and_headers(
     session_factory: async_sessionmaker[AsyncSession],
     email: str = "flow@example.com",
 ) -> dict[str, str]:
-    registered = await client.post(
-        "/api/auth/register", json={"email": email, "password": TEST_PASSWORD, "username": "flow"}
-    )
-    assert registered.status_code == 201, registered.text
-    body = registered.json()
-    assert body["approval_status"] == "pending"
+    body = await register_verified(client, email, "tester")
     async with session_factory() as session:
         account = await session.get(User, body["user"]["id"])
         assert account is not None
@@ -265,10 +260,10 @@ async def test_collector_parser_dedup_keywords_and_api_e2e(integration_env: dict
 
     # Live message: excluded by the negative rule even though it mentions Python.
     gateway.history = []
-    gateway.handlers[0]({"id": 104, "message": {"id": 104, "text": "Курсы Python — записывайтесь!", "date": now, "chat_id": -1001}})
+    await gateway.handlers[0]({"id": 104, "message": {"id": 104, "text": "Курсы Python — записывайтесь!", "date": now, "chat_id": -1001}})
     await asyncio.sleep(0.25)
     # Live duplicate from another chat should merge into the same job with a second publication.
-    gateway.handlers[0]({"id": 105, "message": {"id": 105, "text": text, "date": now, "chat_id": -1002}})
+    await gateway.handlers[0]({"id": 105, "message": {"id": 105, "text": text, "date": now, "chat_id": -1002}})
     await asyncio.sleep(0.25)
     collector.request_stop()
     await asyncio.wait_for(task, timeout=8)

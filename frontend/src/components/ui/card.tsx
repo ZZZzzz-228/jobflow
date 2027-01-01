@@ -3,7 +3,7 @@ import React from 'react';
 
 export function Card({ className = '', children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={`panel enter min-w-0 rounded-xl border border-line bg-surface ${className}`} {...props}>
+    <div className={`panel enter min-w-0 rounded-lg border border-line bg-surface ${className}`} {...props}>
       {children}
     </div>
   );
@@ -43,10 +43,10 @@ export function StatCard({
   testId?: string;
 }) {
   return (
-    <div data-testid={testId} className="lift enter rounded-xl border border-line bg-surface p-5">
+    <div data-testid={testId} className="enter min-w-0 rounded-lg border border-line bg-surface p-3 sm:p-5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium text-muted">{label}</span>
-        {icon && <span className="grid size-9 place-items-center rounded-lg bg-accent/10 text-accent">{icon}</span>}
+        {icon && <span className="hidden text-muted sm:block">{icon}</span>}
       </div>
       <div className="tnum mt-2 text-3xl font-semibold text-ink">{value}</div>
       {hint && <div className="mt-0.5 text-xs text-faint">{hint}</div>}
